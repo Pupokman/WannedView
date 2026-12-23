@@ -1,0 +1,41 @@
+1 ICON "app.ico"
+1 VERSIONINFO
+FILEVERSION 7,0,0,22
+PRODUCTVERSION 7,0,0,22
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "FileDescription", "Wanned View"
+   VALUE "CompanyName", "Wanned"
+   VALUE "ProductName", "Wanned View"
+   VALUE "ProductVersion", "7.0.0.22"
+   VALUE "FileVersion", "7.0.0.22"
+   VALUE "OriginalFilename", "WannedView7.exe"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+ VALUE "Translation", 0x409, 1200
+ END
+END
+2 DIALOGEX 0,0,285,64
+STYLE 0x80C800C0
+CAPTION "Wanned View"
+FONT 10,"Segoe UI"
+BEGIN
+ EDITTEXT 101,8,8,269,16,0x0080
+ DEFPUSHBUTTON "OK",1,149,36,60,19
+ PUSHBUTTON "Cancel",2,217,36,60,19
+END
+3 DIALOGEX 0,0,344,322
+STYLE 0x80C800C0
+CAPTION "Wanned View"
+FONT 10,"Segoe UI"
+BEGIN
+ DEFPUSHBUTTON "Print",1,185,295,73,20
+ PUSHBUTTON "Cancel",2,264,295,73,20
+END

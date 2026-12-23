@@ -1,0 +1,45 @@
+use std::path::Path;
+pub const TYPES: &str =
+    "webm mkv ivf opus mp4 m4v mov avi mp1 mp2 mp3 wav flac m4a m4b aac ogg oga aiff aif alac mka caf";
+pub fn play(file: &Path) -> bool {
+    if !file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| TYPES.split_whitespace().any(|t| t.eq_ignore_ascii_case(e)))
+        || !file.is_file()
+    {
+        return false;
+    }
+    let result = std::env::current_exe().and_then(|p| {
+        let player = p
+            .with_file_name("Media")
+            .join(format!("wannedmedia{}", std::env::consts::EXE_SUFFIX));
+        std::process::Command::new(player)
+            .arg(std::path::absolute(file)?)
+            .spawn()
+    });
+    match result {
+        Ok(mut child) => {
+            #[cfg(not(windows))]
+            let _ = child.wait();
+            #[cfg(windows)]
+            let _ = &mut child;
+        }
+        Err(e) => {
+            let msg = format!("Wanned View Media: {e}");
+            #[cfg(windows)]
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::*;
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    msg.encode_utf16().chain([0]).collect::<Vec<_>>().as_ptr(),
+                    std::ptr::null(),
+                    MB_ICONERROR,
+                );
+            }
+            #[cfg(not(windows))]
+            eprintln!("{msg}");
+        }
+    }
+    true
+}

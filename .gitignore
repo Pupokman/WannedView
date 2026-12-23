@@ -1,0 +1,15 @@
+/target/
+/player/target/
+/*.exe
+/bundle/WannedView7.exe
+/bundle/Media/wvmedia.dll
+/bundle/Media/wannedmedia.exe
+/unfiles.nsh
+__pycache__/
+/third-party/*
+!/third-party/SHA256SUMS
+/bundle/**/*.dll
+/bundle/**/*.DLL
+/bundle/**/*.exe
+/bundle/Codecs/*.icc
+/WannedView-*-Dependencies.zip

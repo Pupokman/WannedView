@@ -1,0 +1,2162 @@
+ar	1	فتح
+ar	2	حفظ باسم
+ar	3	نسخ الصورة
+ar	4	نسخ مسار الملف
+ar	5	إظهار في المجلد
+ar	6	إعادة التحميل
+ar	7	إغلاق التطبيق بالكامل
+ar	10	الصورة السابقة
+ar	11	الصورة التالية
+ar	12	تكبير للملاءمة
+ar	13	الحجم الأصلي:
+ar	14	تكبير
+ar	15	تصغير
+ar	16	ملء الشاشة
+ar	18	تثبيت A
+ar	21	تدوير لليمين
+ar	22	تدوير لليسار
+ar	25	معلومات الصورة
+ar	30	تعليمات
+ar	31	حول
+ar	40	إظهار معرض الصور
+ar	41	بحث
+ar	43	إضافة إلى المفضلة
+ar	44	المفضلة
+ar	45	الملفات الأخيرة
+ar	46	سجل الملفات مفعّل
+ar	47	البقاء فوق النوافذ الأخرى
+ar	48	اسم الملف
+ar	49	عكس
+ar	50	حجم الملف
+ar	51	امتداد الملف
+ar	54	عشوائي
+ar	60	قص
+ar	61	تغيير حجم الصورة
+ar	64	تمويه
+ar	65	زيادة الحدة
+ar	72	الفرق
+ar	73	تقسيم
+ar	74	تغيير الحجم دفعة واحدة
+ar	75	طباعة
+ar	77	فتح باستخدام...
+ar	78	حذف الملف
+ar	79	إعادة تسمية الملف
+ar	80	تكرار الملف
+ar	81	نافذة جديدة
+ar	82	تعيين كخلفية
+ar	83	علامة تبويب جديدة
+ar	86	اقترانات الملفات
+ar	87	لصق
+ar	88	البحث في المجلدات الفرعية
+ar	97	المسار الكامل
+ar	98	إغلاق علامة التبويب
+ar	99	نسخ الملف
+ar	101	ملفات
+ar	102	عرض
+ar	103	فرز الملفات حسب
+ar	104	مقارنة
+ar	105	الإعدادات
+ar	106	التأثيرات
+ar	107	تعيين تقييم بالنجوم
+ar	109	إغلاق الصورة
+ar	115	الإعدادات
+ar	116	متزامن
+ar	117	وميض
+ar	118	تبديل A/B
+ar	119	الانتقال إلى المجلد السابق
+ar	120	الانتقال إلى المجلد التالي
+ar	121	الأرشيف السابق
+ar	122	الأرشيف التالي
+ar	123	توسيط النافذة
+ar	124	تكبير
+ar	125	تصغير
+ar	126	استعادة
+ar	127	صورة Base64
+ar	128	صورة SVG
+ar	129	إعادة تشغيل التطبيق
+ar	132	تعيين كخلفية
+ar	135	إظهار الواجهة
+ar	136	ملاءمة النافذة تلقائيًا
+ar	137	تجانب
+ar	138	المنتصف
+ar	139	تمديد
+ar	145	Portable
+ar	146	Roaming
+ar	147	إعادة تعيين
+ar	148	فتح آخر ملف
+ar	150	خصائص الملف
+ar	152	مسح التأثيرات
+ar	153	التمرير إلى الأعلى
+ar	154	التمرير إلى الأسفل
+ar	155	قص
+ar	156	حذف نهائي
+ar	157	اللغة
+ar	159	الملف التالي في السجل
+ca	1	Obrir
+ca	2	Guardar com
+ca	3	Copiar imatge
+ca	4	Copiar camí del fitxer
+ca	5	Mostrar a la carpeta
+ca	6	Recarregar
+ca	7	Tancar tota l'aplicació
+ca	10	Imatge anterior
+ca	11	Imatge següent
+ca	12	Zoom per ajustar
+ca	13	Mida original:
+ca	14	Amplia
+ca	15	Allunya
+ca	16	Pantalla completa
+ca	18	Fixa A
+ca	21	Girar a la dreta
+ca	22	Girar a l'esquerra
+ca	25	Informació de la imatge
+ca	30	Ajuda
+ca	31	Quant a
+ca	40	Mostrar galeria d'imatges
+ca	41	Cercar
+ca	43	Afegir favorit
+ca	44	Favorits
+ca	45	Fitxers recents
+ca	46	L'historial de fitxers està activat
+ca	47	Mantenir-se sobre altres finestres
+ca	48	Nom del fitxer
+ca	49	Invertir
+ca	50	Mida del fitxer
+ca	51	Extensió del fitxer
+ca	54	Aleatori
+ca	60	Tallar
+ca	61	Redimensionar imatge
+ca	64	Desenfocament
+ca	65	Fer més nítid
+ca	72	Diferència
+ca	73	Divisió
+ca	74	Redimensionament per lots
+ca	75	Imprimir
+ca	77	Obrir amb...
+ca	78	Esborrar fitxer
+ca	79	Canviar nom del fitxer
+ca	80	Duplicar fitxer
+ca	81	Finestra nova
+ca	82	Establir com a fons de pantalla
+ca	83	Tabulació nova
+ca	86	Associacions de fitxers
+ca	87	Enganxar
+ca	88	Cercar en subdirectoris
+ca	97	Camí complet
+ca	98	Tancar tabulació
+ca	99	Copiar fitxer
+ca	101	fitxers
+ca	102	Visualitzar
+ca	103	Ordenar fitxers per
+ca	104	Comparació
+ca	105	Configuració
+ca	106	Efectes
+ca	107	Establir puntuació d'estrelles
+ca	109	Tancar imatge
+ca	115	Configuració
+ca	116	Sincronitzat
+ca	117	Parpelleig
+ca	118	Intercanvia A/B
+ca	119	Navegar a la carpeta anterior
+ca	120	Navegar a la carpeta següent
+ca	121	Arxiu anterior
+ca	122	Arxiu següent
+ca	123	Centrar finestra
+ca	124	Maximitzar
+ca	125	Minimitzar
+ca	126	Restaurar
+ca	127	Imatge Base64
+ca	128	Imatge SVG
+ca	129	Reiniciar l'aplicació
+ca	132	Establir com a fons de pantalla
+ca	135	Mostrar interfície
+ca	136	Finestra d'ajustament automàtic
+ca	137	Mosaic
+ca	138	Centre
+ca	139	Estirar
+ca	145	Portable
+ca	146	Roaming
+ca	147	Restablir
+ca	148	Obrir l'últim fitxer
+ca	150	Propietats del fitxer
+ca	152	Esborrar efectes
+ca	153	Desplaçar-se al començament
+ca	154	Desplaçar-se al fons
+ca	155	Tallar
+ca	156	Esborrar permanentment
+ca	157	Idioma
+ca	159	Fitxer següent a l'historial
+da	1	Åben
+da	2	Gem som
+da	3	Kopier billede
+da	4	Kopier filsti
+da	5	Vis i mappe
+da	6	Genindlæs
+da	7	Lukker hele programmet
+da	10	Forrige billede
+da	11	Næste billede
+da	12	Zoom ind til tilpasning af vinduet
+da	13	Original størrelse:
+da	14	Zoom Ind
+da	15	Zoom Ud
+da	16	Fuldskærm
+da	18	Fastgør A
+da	21	Roter til højre
+da	22	Roter til venstre
+da	25	Billedoplysninger
+da	30	Hjælp
+da	31	Om
+da	40	Vis billedgalleri
+da	41	Søg
+da	43	Tilføj favorit
+da	44	Favoritter
+da	45	Seneste filer
+da	46	Filhistorik er aktiveret
+da	47	Hold vinduet øverst
+da	48	Fil navn
+da	49	Baglæns
+da	50	Filstørrelse
+da	51	Filtypenavn
+da	54	Vilkårlig
+da	60	Beskær
+da	61	Ændre billedets størrelse
+da	64	Sløring
+da	65	Gør skarpere
+da	72	Forskel
+da	73	Opdel
+da	74	Batch størrelse
+da	75	Print
+da	77	Åben med...
+da	78	Slet fil
+da	79	Omdøb fil
+da	80	Dupliker fil
+da	81	Nyt vindue
+da	82	Sæt som baggrund
+da	83	Ny fane
+da	86	Filtilknytninger
+da	87	Indsæt
+da	88	Tilføj undermapper til filsøgningen
+da	97	Filsti
+da	98	Luk fane
+da	99	Kopier fil
+da	101	filer
+da	102	Vis
+da	103	Sorter efter
+da	104	Sammenligning
+da	105	Indstillinger
+da	106	Billedeffekter
+da	107	Angiv stjernevurdering
+da	109	Luk billede
+da	115	Indstillinger
+da	116	Synkroniseret
+da	117	Blink
+da	118	Byt A/B
+da	119	Gå til forrige mappe
+da	120	Gå til næste mappe
+da	121	Forrige arkiv
+da	122	Næste arkiv
+da	123	Centrer vinduet
+da	124	Maksimer
+da	125	Minimer
+da	126	Gendan
+da	127	Base64 billede
+da	128	SVG billede
+da	129	Genstart programmet
+da	132	Sæt som baggrund
+da	135	Vis brugergrænsefladen
+da	136	Auto tilpas vindue
+da	137	Flise tilpasning
+da	138	Centrer
+da	139	Stræk
+da	145	Portable
+da	146	Roaming
+da	147	Nulstil
+da	148	Åben seneste fil
+da	150	Filegenskaber
+da	152	Fjern effekter
+da	153	Scroll til toppen
+da	154	Scroll til bunden
+da	155	Klip
+da	156	Slet permanent
+da	157	Sprog
+da	159	Næste fil i historik
+de	1	Öffnen
+de	2	Speichern unter
+de	3	Bild kopieren
+de	4	Dateipfad kopieren
+de	5	Im Ordner anzeigen
+de	6	Neu laden
+de	7	Gesamte Anwendung schließen
+de	10	Vorheriges Bild
+de	11	Nächstes Bild
+de	12	Zoom anpassen
+de	13	Originalgröße:
+de	14	Vergrößern
+de	15	Verkleinern
+de	16	Vollbild
+de	18	A anheften
+de	21	Nach rechts drehen
+de	22	Nach links drehen
+de	25	Bildinformationen
+de	30	Hilfe
+de	31	Über
+de	40	Bildergalerie anzeigen
+de	41	Suchen
+de	43	Favorit hinzufügen
+de	44	Favoriten
+de	45	Zuletzt geöffnete Dateien
+de	46	Dateiverlauf ist aktiviert
+de	47	Immer im Vordergrund
+de	48	Dateiname
+de	49	Umkehren
+de	50	Dateigröße
+de	51	Dateierweiterung
+de	54	Zufall
+de	60	Zuschneiden
+de	61	Bildgröße ändern
+de	64	Verwischen
+de	65	Schärfen
+de	72	Differenz
+de	73	Teilen
+de	74	Stapel-Größenänderung
+de	75	Drucken
+de	77	Öffnen mit...
+de	78	Datei löschen
+de	79	Datei umbenennen
+de	80	Datei duplizieren
+de	81	Neues Fenster
+de	82	Als Hintergrundbild festlegen
+de	83	Neuer Tab
+de	86	Dateizuordnungen
+de	87	Datei einfügen
+de	88	Unterverzeichnisse durchsuchen
+de	97	Vollständiger Pfad
+de	98	Tab schließen
+de	99	Datei kopieren
+de	101	Dateien
+de	102	Ansicht
+de	103	Dateien sortieren nach
+de	104	Vergleich
+de	105	Einstellungen
+de	106	Effekte
+de	107	Bewertung festlegen
+de	109	Bild schließen
+de	115	Einstellungen
+de	116	Synchron
+de	117	Blinken
+de	118	A/B tauschen
+de	119	Zum vorherigen Ordner wechseln
+de	120	Zum nächsten Ordner wechseln
+de	121	Vorheriges Archiv
+de	122	Nächstes Archiv
+de	123	Fenster zentrieren
+de	124	Maximieren
+de	125	Minimieren
+de	126	Mini-/Maximieren
+de	127	Base64-Bild
+de	128	SVG-Bild
+de	129	Anwendung neu starten
+de	132	Als Hintergrundbild festlegen
+de	135	Benutzeroberfläche anzeigen
+de	136	Fenster automatisch anpassen
+de	137	Kachel
+de	138	Zentrieren
+de	139	Strecken
+de	145	Portable
+de	146	Roaming
+de	147	Zurücksetzen
+de	148	Letzte Datei öffnen
+de	150	Dateieigenschaften
+de	152	Effekte entfernen
+de	153	Zum Anfang scrollen
+de	154	Zum Ende scrollen
+de	155	Ausschneiden
+de	156	Endgültig löschen
+de	157	Sprache
+de	159	Nächste Datei im Verlauf
+es	1	Abrir
+es	2	Guardar como
+es	3	Copiar imagen
+es	4	Copiar ruta del archivo
+es	5	Mostrar en carpeta
+es	6	Recargar
+es	7	Cierra la aplicación por completo
+es	10	Imagen anterior
+es	11	Imagen siguiente
+es	12	Zoom para ajustar
+es	13	Tamaño original:
+es	14	Acercar
+es	15	Alejar
+es	16	Pantalla Completa
+es	18	Fijar A
+es	21	Rotar a la derecha
+es	22	Rotar a la izquierda
+es	25	Información de Imagen
+es	30	Ayuda
+es	31	Acerca de
+es	40	Mostrar galería de imágenes
+es	41	Buscar
+es	43	Añadir favorito
+es	44	Favoritos
+es	45	Archivos recientes
+es	46	El historial de archivos está activado
+es	47	Mostrar sobre otras ventanas
+es	48	Nombre de archivo
+es	49	Marcha atrás
+es	50	Tamaño de archivo
+es	51	Extensión de archivo
+es	54	Aleatorio
+es	60	Recortar
+es	61	Cambiar el tamaño de la imagen
+es	64	Desenfoque
+es	65	Enfocar
+es	72	Diferencia
+es	73	División
+es	74	Cambio de tamaño por lotes
+es	75	Imprimir
+es	77	Abrir con...
+es	78	Eliminar archivo
+es	79	Renombrar archivo
+es	80	Duplicar archivo
+es	81	Nueva Ventana
+es	82	Establecer como fondo de pantalla
+es	83	Nueva pestaña
+es	86	Asociaciones de archivos
+es	87	Pegar
+es	88	Buscar subdirectorios
+es	97	Ruta completa
+es	98	Cerrar pestaña
+es	99	Copiar archivo
+es	101	archivos
+es	102	Vista
+es	103	Ordenar archivos por
+es	104	Comparación
+es	105	Opciones
+es	106	Efectos
+es	107	Establecer clasificación con estrellas
+es	109	Cerrar imagen
+es	115	Opciones
+es	116	Sincronizado
+es	117	Parpadeo
+es	118	Intercambiar A/B
+es	119	Navegar a la carpeta anterior
+es	120	Navegar a la siguiente carpeta
+es	121	Archivo anterior
+es	122	Siguiente archivo
+es	123	Centrar ventana
+es	124	Maximizar
+es	125	Minimizar
+es	126	Restaurar
+es	127	Imagen en Base64
+es	128	Imagen SVG
+es	129	Reiniciar la aplicación
+es	132	Establecer como fondo de pantalla
+es	135	Mostrar interfaz
+es	136	Auto ajustar ventana
+es	137	Mosaico
+es	138	Centro
+es	139	Estirar
+es	145	Portable
+es	146	Roaming
+es	147	Restablecer
+es	148	Abrir ultimo archivo
+es	150	Propiedades del archivo
+es	152	Borrar efectos
+es	153	Desplazar hacia arriba al tope
+es	154	Desplazar hacia abajo al fondo
+es	155	Cortar
+es	156	Eliminar permanentemente
+es	157	Idioma
+es	159	Siguiente archivo en el historial
+fr	1	Ouvrir
+fr	2	Enregistrer sous
+fr	3	Copier l'image
+fr	4	Copier le chemin du fichier
+fr	5	Afficher dans le dossier
+fr	6	Recharger
+fr	7	Quitter l'application
+fr	10	Image précédente
+fr	11	Image suivante
+fr	12	Zoom pour adapter
+fr	13	Taille d'origine :
+fr	14	Zoom avant
+fr	15	Zoom Arrière
+fr	16	Plein Ecran
+fr	18	Épingler A
+fr	21	Pivoter à droite
+fr	22	Rotation vers la gauche
+fr	25	Informations sur l'image
+fr	30	Aide
+fr	31	À propos
+fr	40	Afficher la galerie d'images
+fr	41	Rechercher
+fr	43	Ajouter un favori
+fr	44	Favoris
+fr	45	Fichiers récents
+fr	46	L’historique des fichiers est activé
+fr	47	Rester au-dessus des autres fenêtres
+fr	48	Nom du fichier
+fr	49	Inverser
+fr	50	Taille du fichier
+fr	51	Extension du fichier
+fr	54	Aléatoire
+fr	60	Recadrer
+fr	61	Redimensionner l'image
+fr	64	Flouter
+fr	65	Netteté
+fr	72	Différence
+fr	73	Division
+fr	74	Redimensionner par lot
+fr	75	Imprimer
+fr	77	Ouvrir avec...
+fr	78	Supprimer le fichier
+fr	79	Renommer le fichier
+fr	80	Dupliquer le fichier
+fr	81	Nouvelle fenêtre
+fr	82	Définir comme papier peint
+fr	83	Nouvel onglet
+fr	86	Associations de fichiers
+fr	87	Coller
+fr	88	Chercher les sous-répertoires
+fr	97	Chemin complet
+fr	98	Fermer l'onglet
+fr	99	Copier le fichier
+fr	101	fichiers
+fr	102	Affichage
+fr	103	Trier les fichiers par
+fr	104	Comparaison
+fr	105	Paramètres
+fr	106	Effets
+fr	107	Définir une note avec des étoiles
+fr	109	Fermer l'image
+fr	115	Paramètres
+fr	116	Synchronisé
+fr	117	Clignotement
+fr	118	Échanger A/B
+fr	119	Accéder au dossier précédent
+fr	120	Accéder au dossier suivant
+fr	121	Archive précédente
+fr	122	Archive suivante
+fr	123	Centrer la fenêtre
+fr	124	Maximiser
+fr	125	Minimiser
+fr	126	Restaurer en bas
+fr	127	Image Base64
+fr	128	Image SVG
+fr	129	Redémarrer l'application
+fr	132	Définir comme papier peint
+fr	135	Afficher l'interface
+fr	136	Ajustement automatique de la fenêtre
+fr	137	Mosaïque
+fr	138	Centrer
+fr	139	Étirez
+fr	145	Portable
+fr	146	Roaming
+fr	147	Réinitialiser
+fr	148	Ouvrir le dernier fichier
+fr	150	Propriétés du fichier
+fr	152	Effacer les effets
+fr	153	Faire défiler vers le haut
+fr	154	Faire défiler vers le bas
+fr	155	Couper
+fr	156	Supprimer définitivement
+fr	157	Langue
+fr	159	Fichier suivant dans l'historique
+he	1	פתח
+he	2	שמור בשם
+he	3	העתק תמונה
+he	4	העתק נתיב קובץ
+he	5	הצג בתיקייה
+he	6	טען מחדש
+he	7	סגור את כל היישום
+he	10	תמונה קודמת
+he	11	תמונה הבאה
+he	12	הגדל להתאמה
+he	13	גודל מקורי:
+he	14	התקרב (זום אין)
+he	15	התרחק (זום אאוט)
+he	16	מסך מלא
+he	18	הצמד A
+he	21	סובב ימינה
+he	22	סובב שמאלה
+he	25	פרטי תמונה
+he	30	עזרה
+he	31	אודות
+he	40	הצג גלריית תמונות
+he	41	חיפוש
+he	43	הוסף מועדף
+he	44	מועדפים
+he	45	קבצים אחרונים
+he	46	היסטוריית הקבצים פעילה
+he	47	השאר מעל חלונות אחרים
+he	48	שם קובץ
+he	49	הפוך סדר
+he	50	גודל קובץ
+he	51	סיומת קובץ
+he	54	אקראי
+he	60	חתוך
+he	61	שנה גודל תמונה
+he	64	טשטוש
+he	65	חידוד
+he	72	הבדל
+he	73	פיצול
+he	74	שינוי גודל באצווה
+he	75	הדפס
+he	77	פתח באמצעות...
+he	78	מחק קובץ
+he	79	שנה שם קובץ
+he	80	שכפל קובץ
+he	81	חלון חדש
+he	82	הגדר כרקע שולחן עבודה
+he	83	לשונית חדשה
+he	86	שיוכי קבצים
+he	87	הדבק
+he	88	חפש בתת-תיקיות
+he	97	נתיב מלא
+he	98	סגור לשונית
+he	99	העתק קובץ
+he	101	קבצים
+he	102	תצוגה
+he	103	מיין קבצים לפי
+he	104	השוואה
+he	105	הגדרות
+he	106	אפקטים
+he	107	הגדר דירוג כוכבים
+he	109	סגור תמונה
+he	115	הגדרות
+he	116	מסונכרן
+he	117	הבהוב
+he	118	החלף A/B
+he	119	נווט לתיקייה הקודמת
+he	120	נווט לתיקייה הבאה
+he	121	ארכיון הקודם
+he	122	ארכיון הבא
+he	123	מרכז חלון
+he	124	הגדל למקסימום
+he	125	מזער
+he	126	שחזר
+he	127	תמונת Base64
+he	128	תמונת SVG
+he	129	הפעל מחדש את היישום
+he	132	הגדר כרקע שולחן עבודה
+he	135	הצג ממשק
+he	136	התאם חלון אוטומטית
+he	137	אריח
+he	138	מרכז
+he	139	מתח
+he	145	Portable
+he	146	Roaming
+he	147	אפס
+he	148	פתח קובץ אחרון
+he	150	מאפייני קובץ
+he	152	נקה אפקטים
+he	153	גלול לראש
+he	154	גלול לתחתית
+he	155	גזור
+he	156	מחק לצמיתות
+he	157	שפה
+he	159	הקובץ הבא בהיסטוריה
+hu	1	Megnyitás
+hu	2	Mentés másként
+hu	3	Kép másolása
+hu	4	Fájl elérési útjának másolása
+hu	5	Megjelenítés mappában
+hu	6	Újratöltés
+hu	7	Zárja be a teljes alkalmazást
+hu	10	Előző kép
+hu	11	Következő kép
+hu	12	Zoom az illesztéshez
+hu	13	Eredeti méret:
+hu	14	Nagyítás
+hu	15	Kicsinyítés
+hu	16	Teljes képernyő
+hu	18	A rögzítése
+hu	21	Forgatás jobbra
+hu	22	Forgatás balra
+hu	25	Képinformáció
+hu	30	Súgó
+hu	31	Névjegy
+hu	40	Képgaléria megjelenítése
+hu	41	Keresés
+hu	43	Kedvenc hozzáadása
+hu	44	Kedvencek
+hu	45	Legutóbbi fájlok
+hu	46	A fájlelőzmények engedélyezve vannak
+hu	47	Maradjon más ablakok előtt
+hu	48	Fájlnév
+hu	49	Visszafordítva
+hu	50	Fájlméret
+hu	51	Fájlkiterjesztés
+hu	54	Véletlen
+hu	60	Vágás
+hu	61	Kép átméretezése
+hu	64	Homályosít
+hu	65	Élesítés
+hu	72	Különbség
+hu	73	Osztott
+hu	74	Kötegelt átméretezés
+hu	75	Nyomtatás
+hu	77	Nyissa meg...
+hu	78	Fájl törlése
+hu	79	Fájl átnevezése
+hu	80	Ismétlődő fájlok
+hu	81	Új ablak
+hu	82	Beállítás háttérképként
+hu	83	Új lap
+hu	86	Fájl társítások
+hu	87	Beilesztés
+hu	88	Keresés alkönyvtárakban
+hu	97	Teljes elérési út
+hu	98	Lap bezárása
+hu	99	Fájl másolása
+hu	101	fájlok
+hu	102	Nézet
+hu	103	Fájlok rendezése
+hu	104	Összehasonlítás
+hu	105	Beállítások
+hu	106	Hatások
+hu	107	A csillagminősítés beállítása
+hu	109	Kép bezárása
+hu	115	Beállítások
+hu	116	Szinkronizált
+hu	117	Villogás
+hu	118	A/B csere
+hu	119	Navigálás az előző mappához
+hu	120	Navigálás a következő mappához
+hu	121	Előző archívum
+hu	122	Következő archívum
+hu	123	Ablak közepén
+hu	124	Maximalizál
+hu	125	Minimalizál
+hu	126	Visszaállítás
+hu	127	Base64 kép
+hu	128	SVG kép
+hu	129	Alkalmazás újraindítása
+hu	132	Beállítás háttérképként
+hu	135	Felhasználói felület megjelenítése
+hu	136	Automatikus illeszkedés az ablakhoz
+hu	137	Csempe
+hu	138	Középen
+hu	139	Nyújtás
+hu	145	Portable
+hu	146	Roaming
+hu	147	Visszaállítás
+hu	148	Utolsó fájl megnyitása
+hu	150	Fájl tulajdonságai
+hu	152	Effektek törlése
+hu	153	Görgessen a tetejére
+hu	154	Görgessen az aljára
+hu	155	Kivágás
+hu	156	Végleges törlés
+hu	157	Nyelv
+hu	159	Következő fájl az előzményekben
+it	1	Aprire
+it	2	Salva come
+it	3	Copia l'immagine
+it	4	Copia il percorso del file
+it	5	Mostra nella cartella
+it	6	Ricaricare
+it	7	Chiudi l'intera applicazione
+it	10	Immagine precedente
+it	11	Immagine successiva
+it	12	Zoom per adattare
+it	13	Dimensioni originali:
+it	14	Ingrandire
+it	15	Rimpicciolisci
+it	16	A schermo intero
+it	18	Fissa A
+it	21	Ruota a destra
+it	22	Ruota a sinistra
+it	25	Informazioni sull'immagine
+it	30	Yardım
+it	31	Di
+it	40	Mostra galleria immagini
+it	41	Cerca
+it	43	Aggiungi preferito
+it	44	Preferiti
+it	45	File recenti
+it	46	La cronologia dei file è abilitata
+it	47	Rimani in cima alle altre finestre
+it	48	Nome del file
+it	49	Inversione
+it	50	Dimensione del file
+it	51	Estensione del file
+it	54	Casuale
+it	60	Ritaglia
+it	61	Ridimensiona l'immagine
+it	64	Blur
+it	65	Nitidezza
+it	72	Differenza
+it	73	Divisione
+it	74	Batch ridimensiona
+it	75	Stampa
+it	77	Aprire con...
+it	78	Cancella il file
+it	79	Rinomina il file
+it	80	Duplica file
+it	81	Nuova finestra
+it	82	Imposta come sfondo
+it	83	Nuova scheda
+it	86	Associazioni di file
+it	87	Incolla
+it	88	Cerca sottodirectory
+it	97	Percorso completo
+it	98	Chiudi scheda
+it	99	Copia il file
+it	101	File
+it	102	Görünüm
+it	103	Ordina file per
+it	104	Confronto
+it	105	Impostazioni
+it	106	Effetti Shader
+it	107	Imposta il rating con le stelle
+it	109	Chiudi immagine
+it	115	Impostazioni
+it	116	Sincronizzato
+it	117	Lampeggio
+it	118	Scambia A/B
+it	119	Torna alla cartella precedente
+it	120	Passa alla cartella successiva
+it	121	Archivio precedente
+it	122	Archivio successivo
+it	123	Centrare la finestra
+it	124	Massimizzare
+it	125	Minimizzare
+it	126	Ripristina giù
+it	127	Immagine base64
+it	128	Immagine SVG
+it	129	Riavvia l'applicazione
+it	132	Imposta come sfondo
+it	135	Mostra interfaccia
+it	136	Adattamento automatico
+it	137	Piastrellare
+it	138	Centrare
+it	139	Allungare
+it	145	Portable
+it	146	Roaming
+it	147	Reimposta
+it	148	Apri l'ultimo file
+it	150	Proprietà del file
+it	152	Cancella effetti
+it	153	Scorri in alto
+it	154	Scorri in basso
+it	155	Couper
+it	156	Elimina definitivamente
+it	157	Linguaggio
+it	159	File successivo nella cronologia
+ja	1	開く
+ja	2	名前を付けて保存
+ja	3	画像をコピー
+ja	4	ファイルパスをコピー
+ja	5	フォルダーを表示
+ja	6	再読み込み
+ja	7	アプリケーション全体を閉じる
+ja	10	前の画像
+ja	11	次の画像
+ja	12	ウィンドウに合わせてズーム
+ja	13	元のサイズ:
+ja	14	ズームイン
+ja	15	ズームアウト
+ja	16	全画面
+ja	18	Aを固定
+ja	21	右回転
+ja	22	左回転
+ja	25	画像情報
+ja	30	ヘルプ
+ja	31	Wanned View について
+ja	40	画像ギャラリーを表示
+ja	41	検索
+ja	43	お気に入りに追加
+ja	44	お気に入り
+ja	45	最近使ったファイル
+ja	46	ファイル履歴が有効です
+ja	47	他のウィンドウの前面に表示
+ja	48	ファイル名
+ja	49	反転
+ja	50	ファイルサイズ
+ja	51	ファイル拡張子
+ja	54	ランダム
+ja	60	トリミング
+ja	61	画像のサイズ変更
+ja	64	ぼかし
+ja	65	シャープ
+ja	72	差分
+ja	73	分割
+ja	74	一括サイズ変更
+ja	75	印刷
+ja	77	アプリで開く...
+ja	78	ファイルの削除
+ja	79	ファイルの名前変更
+ja	80	ファイルの複製
+ja	81	新規ウィンドウ
+ja	82	壁紙として設定
+ja	83	新しいタブ
+ja	86	ファイルの関連付け
+ja	87	貼り付け
+ja	88	サブディレクトリを検索
+ja	97	フルパス
+ja	98	タブを閉じる
+ja	99	ファイルをコピー
+ja	101	ファイル
+ja	102	表示
+ja	103	ファイルの並べ替え
+ja	104	比較
+ja	105	設定
+ja	106	効果
+ja	107	星評価の設定
+ja	109	画像を閉じる
+ja	115	設定
+ja	116	同期
+ja	117	点滅
+ja	118	A/Bを入れ替え
+ja	119	前のフォルダーへ移動
+ja	120	次のフォルダーへ移動
+ja	121	前のアーカイブ
+ja	122	次のアーカイブ
+ja	123	中央に配置
+ja	124	最大化
+ja	125	最小化
+ja	126	復元する
+ja	127	Base64 画像
+ja	128	SVG 画像
+ja	129	アプリの再起動
+ja	132	壁紙として設定
+ja	135	UI を表示
+ja	136	ウィンドウに自動で合わせる
+ja	137	タイル
+ja	138	中央
+ja	139	伸縮
+ja	145	Portable
+ja	146	Roaming
+ja	147	リセット
+ja	148	最後に使ったファイルを開く
+ja	150	ファイルのプロパティ
+ja	152	効果を消去
+ja	153	一番上までスクロール
+ja	154	一番下までスクロール
+ja	155	切り取り
+ja	156	完全に削除
+ja	157	言語
+ja	159	履歴の次のファイル
+ko	1	열기
+ko	2	다른 이름으로 저장
+ko	3	이미지 복사
+ko	4	파일 경로 복사
+ko	5	폴더에서 표시
+ko	6	다시 불러오기
+ko	7	전체 응용 프로그램 닫기
+ko	10	이전 이미지
+ko	11	다음 이미지
+ko	12	크기에 맞게 확대/축소
+ko	13	원본 크기:
+ko	14	확대
+ko	15	축소
+ko	16	전체 화면
+ko	18	A 고정
+ko	21	오른쪽으로 회전
+ko	22	왼쪽으로 회전
+ko	25	이미지 정보
+ko	30	도움말
+ko	31	정보
+ko	40	이미지 갤러리 표시
+ko	41	검색
+ko	43	즐겨찾기 추가
+ko	44	즐겨찾기
+ko	45	최근 파일
+ko	46	파일 기록 사용함
+ko	47	다른 창 위에 유지
+ko	48	파일 이름
+ko	49	역방향
+ko	50	파일 크기
+ko	51	파일 확장자
+ko	54	무작위
+ko	60	자르기
+ko	61	이미지 크기 조정
+ko	64	흐림
+ko	65	선명하게
+ko	72	차이
+ko	73	분할
+ko	74	일괄 크기 조정
+ko	75	인쇄
+ko	77	다음으로 열기...
+ko	78	파일 삭제
+ko	79	파일 이름 바꾸기
+ko	80	파일 복제
+ko	81	새 창
+ko	82	배경 화면으로 설정
+ko	83	새 탭
+ko	86	파일 연결
+ko	87	붙여넣기
+ko	88	하위 디렉터리 검색
+ko	97	전체 경로
+ko	98	탭 닫기
+ko	99	파일 복사
+ko	101	파일
+ko	102	보기
+ko	103	파일 정렬 기준
+ko	104	비교
+ko	105	설정
+ko	106	효과
+ko	107	별 등급 설정
+ko	109	이미지 닫기
+ko	115	설정
+ko	116	동기화
+ko	117	깜빡임
+ko	118	A/B 전환
+ko	119	이전 폴더로 이동
+ko	120	다음 폴더로 이동
+ko	121	이전 아카이브
+ko	122	다음 아카이브
+ko	123	창 가운데
+ko	124	최대화
+ko	125	최소화
+ko	126	복원
+ko	127	Base64 이미지
+ko	128	SVG 이미지
+ko	129	응용 프로그램 다시 시작
+ko	132	배경 화면으로 설정
+ko	135	UI 표시
+ko	136	자동 맞춤 창
+ko	137	타일
+ko	138	가운데
+ko	139	늘이기
+ko	145	Portable
+ko	146	로밍
+ko	147	재설정
+ko	148	마지막 파일 열기
+ko	150	파일 속성
+ko	152	효과 지우기
+ko	153	맨 위로 스크롤
+ko	154	맨 아래로 스크롤
+ko	155	잘라내기
+ko	156	영구 삭제
+ko	157	언어 및 번역 저자 - 비너스걸
+ko	159	기록의 다음 파일
+nl	1	Openen
+nl	2	Opslaan als
+nl	3	Afbeelding kopiëren
+nl	4	Bestandspad kopiëren
+nl	5	Weergeven in map
+nl	6	Herladen
+nl	7	Sluit de hele toepassing
+nl	10	Vorige afbeelding
+nl	11	Volgende afbeelding
+nl	12	Zoom om te passen
+nl	13	Oorspronkelijke grootte:
+nl	14	Inzoomen
+nl	15	Uitzoomen
+nl	16	Volledig scherm
+nl	18	A vastzetten
+nl	21	Rechts draaien
+nl	22	Links draaien
+nl	25	Afbeeldingsinformatie
+nl	30	Help
+nl	31	Over
+nl	40	Toon afbeeldingsgalerij
+nl	41	Zoeken
+nl	43	Favoriet toevoegen
+nl	44	Favorieten
+nl	45	Recente bestanden
+nl	46	Bestandsgeschiedenis is ingeschakeld
+nl	47	Blijf boven andere vensters
+nl	48	Bestandsnaam
+nl	49	Omkeren
+nl	50	Bestandsgrootte
+nl	51	Bestandsextensie
+nl	54	Willekeurig
+nl	60	Bijsnijden
+nl	61	Afbeelding aanpassen
+nl	64	Vervagen
+nl	65	Verscherpen
+nl	72	Verschil
+nl	73	Splitsen
+nl	74	Batch aanpassen
+nl	75	Afdrukken
+nl	77	Openen met...
+nl	78	Bestand verwijderen
+nl	79	Bestand hernoemen
+nl	80	Bestand dupliceren
+nl	81	Nieuw venster
+nl	82	Instellen als achtergrond
+nl	83	Nieuw tabblad
+nl	86	Bestandsassociaties
+nl	87	Plakken
+nl	88	Zoek in subdirectories
+nl	97	Volledig pad
+nl	98	Tabblad sluiten
+nl	99	Bestand kopiëren
+nl	101	bestanden
+nl	102	Beeld
+nl	103	Bestanden sorteren op
+nl	104	Vergelijking
+nl	105	Instellingen
+nl	106	Effecten
+nl	107	Sterbeoordeling instellen
+nl	109	Afbeelding sluiten
+nl	115	Instellingen
+nl	116	Gesynchroniseerd
+nl	117	Knipperen
+nl	118	A/B wisselen
+nl	119	Navigeer naar vorige map
+nl	120	Navigeer naar volgende map
+nl	121	Vorig archief
+nl	122	Volgend archief
+nl	123	Venster centreren
+nl	124	Maximaliseren
+nl	125	Minimaliseren
+nl	126	Herstellen
+nl	127	Base64 afbeelding
+nl	128	SVG afbeelding
+nl	129	Herstart de toepassing
+nl	132	Instellen als achtergrond
+nl	135	Toon UI
+nl	136	Automatisch venster aanpassen
+nl	137	Tegel
+nl	138	Midden
+nl	139	Rekken
+nl	145	Portable
+nl	146	Roaming
+nl	147	Resetten
+nl	148	Laatste bestand openen
+nl	150	Bestandseigenschappen
+nl	152	Effecten wissen
+nl	153	Scroll naar bovenkant
+nl	154	Scroll naar onderkant
+nl	155	Knippen
+nl	156	Permanent verwijderen
+nl	157	Taal
+nl	159	Volgend bestand in geschiedenis
+pl	1	Otwórz
+pl	2	Zapisz jako
+pl	3	Skopiuj obraz
+pl	4	Kopiuj ścieżkę do pliku
+pl	5	Pokaż w folderze
+pl	6	Przeładuj
+pl	7	Zamyka aplikację
+pl	10	Poprzedni obraz
+pl	11	Kolejny obraz
+pl	12	Powiększ do rozmiaru
+pl	13	Rozmiar oryginalny:
+pl	14	Przybliż
+pl	15	Oddal
+pl	16	Pełny ekran
+pl	18	Przypnij A
+pl	21	Obróć w prawo
+pl	22	Obróć w lewo
+pl	25	Szczegóły obrazu
+pl	30	Pomoc
+pl	31	Informacje
+pl	40	Pokaż galerię zdjęć
+pl	41	Szukaj
+pl	43	Dodaj do ulubionych
+pl	44	Ulubione
+pl	45	Ostatnie pliki
+pl	46	Historia plików jest włączona
+pl	47	Pozostań ponad innymi oknami
+pl	48	Nazwie
+pl	49	Odwrócić
+pl	50	Rozmiarze
+pl	51	Rozszerzeniu
+pl	54	Losowo
+pl	60	Przytnij
+pl	61	Zmień rozmiar obrazu
+pl	64	Rozmycie
+pl	65	Wyostrzanie
+pl	72	Różnica
+pl	73	Podział
+pl	74	Resize wsadowe
+pl	75	Drukuj
+pl	77	Otwórz przy pomocy...
+pl	78	Usuń plik
+pl	79	Zmień nazwę
+pl	80	Duplikuj plik
+pl	81	Nowe okno
+pl	82	Ustaw jako tapetę
+pl	83	Nowa karta
+pl	86	Skojarzenia plików
+pl	87	Wklej
+pl	88	Przeszukaj podkatalogi
+pl	97	Pełna ścieżka
+pl	98	Zamknij kartę
+pl	99	Kopiuj plik
+pl	101	pliki
+pl	102	Widok
+pl	103	Posortuj pliki po
+pl	104	Porównanie
+pl	105	Ustawienia
+pl	106	Efekty
+pl	107	Ustawianie oceny gwiazdkowej
+pl	109	Zamknij obraz
+pl	115	Ustawienia
+pl	116	Zsynchronizowane
+pl	117	Miganie
+pl	118	Zamień A/B
+pl	119	Przejdź do poprzedniego folderu
+pl	120	Przejdź do następnego folderu
+pl	121	Poprzednie archiwum
+pl	122	Następne archiwum
+pl	123	Wyśrodkuj okno
+pl	124	Maksymalizuj
+pl	125	Minimalizuj
+pl	126	Przywróć
+pl	127	Zdjęcie z tekstu Base64
+pl	128	Obraz SVG
+pl	129	Zrestartuj aplikację
+pl	132	Ustaw jako tapetę
+pl	135	Pokaż interfejs
+pl	136	Automatycznie dopasuj okno
+pl	137	Kafelek
+pl	138	Wycentruj
+pl	139	Rozciągnij
+pl	145	Portable
+pl	146	Roaming
+pl	147	Zresetuj
+pl	148	Otwórz ostatni plik
+pl	150	Ustawienia pliku
+pl	152	Usuń efekty
+pl	153	Przewiń do góry
+pl	154	Przewiń na dół
+pl	155	Wytnij
+pl	156	Usuń trwale
+pl	157	Język
+pl	159	Następny plik w historii
+pt-br	1	Abrir
+pt-br	2	Salvar como
+pt-br	3	Copiar imagem
+pt-br	4	Copiar o caminho do arquivo
+pt-br	5	Mostrar na pasta
+pt-br	6	Recarregar
+pt-br	7	Fechar o aplicativo
+pt-br	10	Imagem anterior
+pt-br	11	Próxima imagem
+pt-br	12	Zoom para ajustar
+pt-br	13	Tamanho original:
+pt-br	14	Aumentar o zoom
+pt-br	15	Diminuir o zoom
+pt-br	16	Tela cheia
+pt-br	18	Fixar A
+pt-br	21	Girar à direita
+pt-br	22	Girar à esquerda
+pt-br	25	Informação da imagem
+pt-br	30	Ajuda
+pt-br	31	Sobre
+pt-br	40	Mostrar galeria de imagens
+pt-br	41	Pesquisar
+pt-br	43	Adicionar favorito
+pt-br	44	Favoritos
+pt-br	45	Arquivos recentes
+pt-br	46	O histórico de arquivos está ativado
+pt-br	47	Manter a janela sobreposta
+pt-br	48	Nome do arquivo
+pt-br	49	Reverter
+pt-br	50	Tamanho do arquivo
+pt-br	51	Extensão do arquivo
+pt-br	54	Aleatório
+pt-br	60	Cortar
+pt-br	61	Redimensionar imagem
+pt-br	64	Desfoque
+pt-br	65	Nitidez
+pt-br	72	Diferença
+pt-br	73	Divisão
+pt-br	74	Redimensionar em lote
+pt-br	75	Imprimir
+pt-br	77	Abrir com...
+pt-br	78	Excluir arquivo
+pt-br	79	Renomear arquivo
+pt-br	80	Arquivo duplicado
+pt-br	81	Nova janela
+pt-br	82	Definir como papel de parede
+pt-br	83	Nova aba
+pt-br	86	Associações de arquivo
+pt-br	87	Colar
+pt-br	88	Pesquisar subdiretórios
+pt-br	97	Caminho completo
+pt-br	98	Fechar aba
+pt-br	99	Copiar arquivo
+pt-br	101	arquivos
+pt-br	102	Exibir
+pt-br	103	Ordenar arquivos por
+pt-br	104	Comparação
+pt-br	105	Configurações
+pt-br	106	Efeitos
+pt-br	107	Definir classificação por estrelas
+pt-br	109	Fechar imagem
+pt-br	115	Configurações
+pt-br	116	Sincronizado
+pt-br	117	Piscar
+pt-br	118	Trocar A/B
+pt-br	119	Navegar para a pasta anterior
+pt-br	120	Navegar para a próxima pasta
+pt-br	121	Arquivo anterior
+pt-br	122	Próximo arquivo
+pt-br	123	Janela centralizada
+pt-br	124	Maximizar
+pt-br	125	Minimizar
+pt-br	126	Restaurar
+pt-br	127	Imagem em formato Base64
+pt-br	128	Imagem SVG
+pt-br	129	Reiniciar o aplicativo
+pt-br	132	Definir como papel de parede
+pt-br	135	Mostar a interface do usuário
+pt-br	136	Auto ajustar janela
+pt-br	137	Quadrado
+pt-br	138	Centro
+pt-br	139	Esticar
+pt-br	145	Portable
+pt-br	146	Roaming
+pt-br	147	Redefinir
+pt-br	148	Abrir o último arquivo
+pt-br	150	Propriedades do arquivo
+pt-br	152	Limpar efeitos
+pt-br	153	Role para o topo
+pt-br	154	Role para o final
+pt-br	155	Corte
+pt-br	156	Excluir permanentemente
+pt-br	157	Idioma
+pt-br	159	Próximo arquivo no histórico
+ro	1	Deschidere
+ro	2	Salvează ca
+ro	3	Copiere imagine
+ro	4	Copiere cale fișier
+ro	5	Arată în dosar
+ro	6	Reîncărcare
+ro	7	Închide întreaga aplicație
+ro	10	Imaginea anterioară
+ro	11	Imaginea următoare
+ro	12	Zoom pentru potrivire
+ro	13	Dimensiune originală:
+ro	14	Apropiere
+ro	15	Depărtare
+ro	16	Ecran complet
+ro	18	Fixează A
+ro	21	Rotire la dreapta
+ro	22	Rotire la stânga
+ro	25	Informații imagine
+ro	30	Ajutor
+ro	31	Despre
+ro	40	Arată galeria de imagini
+ro	41	Căutare
+ro	43	Adaugă favorit
+ro	44	Favorite
+ro	45	Fișiere recente
+ro	46	Istoricul fișierelor este activat
+ro	47	Rămâi deasupra celorlalte ferestre
+ro	48	Denumirea fișierului
+ro	49	Inversă
+ro	50	Dimensiunea fișierului
+ro	51	Extensia fișierului
+ro	54	Aleatoriu
+ro	60	Decupare
+ro	61	Redimensionare imagine
+ro	64	Estompare
+ro	65	Clarificare
+ro	72	Diferență
+ro	73	Împărțire
+ro	74	Redimensionare lot
+ro	75	Imprimare
+ro	77	Deschidere cu....
+ro	78	Ștergere fișier
+ro	79	Redenumire fișier
+ro	80	Duplică fișierul
+ro	81	Fereastră nouă
+ro	82	Setare ca fundal
+ro	83	Filă nouă
+ro	86	Asocieri de fișiere
+ro	87	Lipi
+ro	88	Căutare subdirectoare
+ro	97	Cale completă
+ro	98	Închide fila
+ro	99	Copiere fișier
+ro	101	fișiere
+ro	102	Vizualizare
+ro	103	Sortare fișiere după
+ro	104	Comparare
+ro	105	Setări
+ro	106	Efecte
+ro	107	Setare evaluare cu stele
+ro	109	Închide imaginea
+ro	115	Setări
+ro	116	Sincronizat
+ro	117	Clipire
+ro	118	Schimbă A/B
+ro	119	Navighează la folderul anterior
+ro	120	Navighează la următorul folder
+ro	121	Arhiva anterioară
+ro	122	Arhiva următoare
+ro	123	Centrare fereastră
+ro	124	Maximizare
+ro	125	Minimizare
+ro	126	Restabilire în jos
+ro	127	Imagine Base64
+ro	128	Imagine SVG
+ro	129	Repornește aplicația
+ro	132	Setare ca fundal
+ro	135	Afișează interfața
+ro	136	Potrivire automată fereastră
+ro	137	Împărțire
+ro	138	Centrare
+ro	139	Întindere
+ro	145	Portable
+ro	146	Roaming
+ro	147	Resetează
+ro	148	Deschide ultimul fișier
+ro	150	Proprietățile fișierului
+ro	152	Șterge efectele
+ro	153	Derulează în partea de sus
+ro	154	Derulează în partea de jos
+ro	155	Decupează
+ro	156	Șterge definitiv
+ro	157	Limbă
+ro	159	Următorul fișier din istoric
+sl	1	Odpri
+sl	2	Shrani kot
+sl	3	Kopiraj sliko
+sl	4	Kopiraj pot datoteke
+sl	5	Pokaži v mapi
+sl	6	Ponovno naloži
+sl	7	Zapri celotno aplikacijo
+sl	10	Prejšnja slika
+sl	11	Naslednja slika
+sl	12	Povečaj za prileganje
+sl	13	Izvirna velikost:
+sl	14	Povečaj
+sl	15	Pomanjšaj
+sl	16	Celozaslonski način
+sl	18	Pripni A
+sl	21	Zasukaj desno
+sl	22	Zasukaj levo
+sl	25	Informacije o sliki
+sl	30	Pomoč
+sl	31	O programu
+sl	40	Pokaži galerijo slik
+sl	41	Iskanje
+sl	43	Dodaj med priljubljene
+sl	44	Priljubljene
+sl	45	Nedavne datoteke
+sl	46	Zgodovina datotek je omogočena
+sl	47	Obdrži na vrhu ostalih oken
+sl	48	Ime datoteke
+sl	49	Obrni
+sl	50	Velikost datoteke
+sl	51	Končnica datoteke
+sl	54	Naključno
+sl	60	Obreži
+sl	61	Spremeni velikost slike
+sl	64	Zabriši
+sl	65	Izostritev
+sl	72	Razlika
+sl	73	Razdelitev
+sl	74	Spreminjanje velikosti v seriji
+sl	75	Natisni
+sl	77	Odpri z...
+sl	78	Izbriši datoteko
+sl	79	Preimenuj datoteko
+sl	80	Podvoji datoteko
+sl	81	Novo okno
+sl	82	Nastavi kot ozadje
+sl	83	Nov zavihek
+sl	86	Povezave datotek
+sl	87	Prilepi
+sl	88	Iskanje v podmapah
+sl	97	Polna pot
+sl	98	Zapri zavihek
+sl	99	Kopiraj datoteko
+sl	101	datoteke
+sl	102	Pogled
+sl	103	Razvrsti datoteke po
+sl	104	Primerjava
+sl	105	Nastavitve
+sl	106	Učinki
+sl	107	Nastavi oceno
+sl	109	Zapri sliko
+sl	115	Nastavitve
+sl	116	Sinhronizirano
+sl	117	Utripanje
+sl	118	Zamenjaj A/B
+sl	119	Navigiraj do prejšnje mape
+sl	120	Navigiraj do naslednje mape
+sl	121	Prejšnji arhiv
+sl	122	Naslednji arhiv
+sl	123	Usredini okno
+sl	124	Maksimiziraj
+sl	125	Minimiziraj
+sl	126	Obnovi
+sl	127	Slika v Base64
+sl	128	Slika SVG
+sl	129	Znova zaženi aplikacijo
+sl	132	Nastavi kot ozadje
+sl	135	Pokaži UI
+sl	136	Samodejno prilagodi okno
+sl	137	Tlak
+sl	138	Sredina
+sl	139	Raztegnitev
+sl	145	Portable
+sl	146	Roaming
+sl	147	Ponastavi
+sl	148	Odpri zadnjo datoteko
+sl	150	Lastnosti datoteke
+sl	152	Počisti učinke
+sl	153	Pomik na vrh
+sl	154	Pomik na dno
+sl	155	Izreži
+sl	156	Trajno izbriši
+sl	157	Jezik
+sl	159	Naslednja datoteka v zgodovini
+sr-Cyrl	1	Отвори
+sr-Cyrl	2	Сачувај као
+sr-Cyrl	3	Копирај слику
+sr-Cyrl	4	Копирај путању фајла
+sr-Cyrl	5	Прикажи у фолдеру
+sr-Cyrl	6	Поново учитај
+sr-Cyrl	7	Затвори целу апликацију
+sr-Cyrl	10	Претходна слика
+sr-Cyrl	11	Следећа слика
+sr-Cyrl	12	Зумирај да одговара
+sr-Cyrl	13	Оригинална величина:
+sr-Cyrl	14	Увећај
+sr-Cyrl	15	Умањи
+sr-Cyrl	16	Цео екран
+sr-Cyrl	18	Закачи A
+sr-Cyrl	21	Ротирај десно
+sr-Cyrl	22	Ротирај лево
+sr-Cyrl	25	Информације о слици
+sr-Cyrl	30	Помоћ
+sr-Cyrl	31	О програму
+sr-Cyrl	40	Прикажи галерију слика
+sr-Cyrl	41	Претрага
+sr-Cyrl	43	Додај у омиљене
+sr-Cyrl	44	Омиљени
+sr-Cyrl	45	Недавни фајлови
+sr-Cyrl	46	Историјат фајла је омогућен
+sr-Cyrl	47	Остани испред других прозора
+sr-Cyrl	48	Назив фајла
+sr-Cyrl	49	Обрни
+sr-Cyrl	50	Величина фајла
+sr-Cyrl	51	Екстензија фајла
+sr-Cyrl	54	Насумично
+sr-Cyrl	60	Crop-уј
+sr-Cyrl	61	Промени величину слике
+sr-Cyrl	64	Замагљивање
+sr-Cyrl	65	Изоштравање
+sr-Cyrl	72	Разлика
+sr-Cyrl	73	Подела
+sr-Cyrl	74	Групно промени величину
+sr-Cyrl	75	Штампај
+sr-Cyrl	77	Отвори са...
+sr-Cyrl	78	Обриши фајл
+sr-Cyrl	79	Преименуј фајл
+sr-Cyrl	80	Дуплирај фајл
+sr-Cyrl	81	Нови прозор
+sr-Cyrl	82	Постави као позадину
+sr-Cyrl	83	Нова картица
+sr-Cyrl	86	Асоцијације фајлова
+sr-Cyrl	87	Налепи
+sr-Cyrl	88	Претражи поддиректоријуме
+sr-Cyrl	97	Пуна путања
+sr-Cyrl	98	Затвори картицу
+sr-Cyrl	99	Копирај фајл
+sr-Cyrl	101	фајлови
+sr-Cyrl	102	Приказ
+sr-Cyrl	103	Сортирај фајлове по
+sr-Cyrl	104	Поређење
+sr-Cyrl	105	Подешавања
+sr-Cyrl	106	Ефекти
+sr-Cyrl	107	Постави оцену звездицама
+sr-Cyrl	109	Затвори слику
+sr-Cyrl	115	Подешавања
+sr-Cyrl	116	Синхронизовано
+sr-Cyrl	117	Трептање
+sr-Cyrl	118	Замени A/B
+sr-Cyrl	119	Иди у претходни фолдер
+sr-Cyrl	120	Иди у следећи фолдер
+sr-Cyrl	121	Претходна архива
+sr-Cyrl	122	Следећа архива
+sr-Cyrl	123	Центрирај прозор
+sr-Cyrl	124	Максимизирај
+sr-Cyrl	125	Минимизирај
+sr-Cyrl	126	Врати
+sr-Cyrl	127	Base64 слика
+sr-Cyrl	128	SVG слика
+sr-Cyrl	129	Поново покрени апликацију
+sr-Cyrl	132	Постави као позадину
+sr-Cyrl	135	Прикажи интерфејс
+sr-Cyrl	136	Аутоматско уклапање прозора
+sr-Cyrl	137	Плочица
+sr-Cyrl	138	Центар
+sr-Cyrl	139	Истегни
+sr-Cyrl	145	Portable
+sr-Cyrl	146	Roaming
+sr-Cyrl	147	Ресетуј
+sr-Cyrl	148	Отвори последњи фајл
+sr-Cyrl	150	Особине фајла
+sr-Cyrl	152	Уклони ефекте
+sr-Cyrl	153	Скролуј до врха
+sr-Cyrl	154	Скролуј до дна
+sr-Cyrl	155	Исеци
+sr-Cyrl	156	Трајно обриши
+sr-Cyrl	157	Језик
+sr-Cyrl	159	Следећа датотека у историји
+sr-Latn	1	Otvori
+sr-Latn	2	Sačuvaj kao
+sr-Latn	3	Kopiraj sliku
+sr-Latn	4	Kopiraj putanju fajla
+sr-Latn	5	Prikaži u folderu
+sr-Latn	6	Ponovo učitaj
+sr-Latn	7	Zatvori celu aplikaciju
+sr-Latn	10	Prethodna slika
+sr-Latn	11	Sledeća slika
+sr-Latn	12	Zumiraj da odgovara
+sr-Latn	13	Originalna veličina:
+sr-Latn	14	Uvećaj
+sr-Latn	15	Umanji
+sr-Latn	16	Ceo ekran
+sr-Latn	18	Zakači A
+sr-Latn	21	Rotiraj desno
+sr-Latn	22	Rotiraj levo
+sr-Latn	25	Informacije o slici
+sr-Latn	30	Pomoć
+sr-Latn	31	O programu
+sr-Latn	40	Prikaži galeriju slika
+sr-Latn	41	Pretraga
+sr-Latn	43	Dodaj u omiljene
+sr-Latn	44	Omiljeni
+sr-Latn	45	Nedavni fajlovi
+sr-Latn	46	Istorijat fajla je omogućen
+sr-Latn	47	Ostani ispred drugih prozora
+sr-Latn	48	Naziv fajla
+sr-Latn	49	Obrni
+sr-Latn	50	Veličina fajla
+sr-Latn	51	Ekstenzija fajla
+sr-Latn	54	Nasumično
+sr-Latn	60	Crop-uj
+sr-Latn	61	Promeni veličinu slike
+sr-Latn	64	Zamagljivanje
+sr-Latn	65	Izoštravanje
+sr-Latn	72	Razlika
+sr-Latn	73	Podela
+sr-Latn	74	Grupno promeni veličinu
+sr-Latn	75	Štampaj
+sr-Latn	77	Otvori sa...
+sr-Latn	78	Obriši fajl
+sr-Latn	79	Preimenuj fajl
+sr-Latn	80	Dupliraj fajl
+sr-Latn	81	Novi prozor
+sr-Latn	82	Postavi kao pozadinu
+sr-Latn	83	Nova kartica
+sr-Latn	86	Asocijacije fajlova
+sr-Latn	87	Nalepi
+sr-Latn	88	Pretraži poddirektorijume
+sr-Latn	97	Puna putanja
+sr-Latn	98	Zatvori karticu
+sr-Latn	99	Kopiraj fajl
+sr-Latn	101	fajlovi
+sr-Latn	102	Prikaz
+sr-Latn	103	Sortiraj fajlove po
+sr-Latn	104	Poređenje
+sr-Latn	105	Podešavanja
+sr-Latn	106	Efekti
+sr-Latn	107	Postavi ocenu zvezdicama
+sr-Latn	109	Zatvori sliku
+sr-Latn	115	Podešavanja
+sr-Latn	116	Sinhronizovano
+sr-Latn	117	Treptanje
+sr-Latn	118	Zameni A/B
+sr-Latn	119	Idi u prethodni folder
+sr-Latn	120	Idi u sledeći folder
+sr-Latn	121	Prethodna arhiva
+sr-Latn	122	Sledeća arhiva
+sr-Latn	123	Centriraj prozor
+sr-Latn	124	Maksimiziraj
+sr-Latn	125	Minimiziraj
+sr-Latn	126	Vrati
+sr-Latn	127	Base64 slika
+sr-Latn	128	SVG slika
+sr-Latn	129	Ponovo pokreni aplikaciju
+sr-Latn	132	Postavi kao pozadinu
+sr-Latn	135	Prikaži interfejs
+sr-Latn	136	Automatsko uklapanje prozora
+sr-Latn	137	Pločica
+sr-Latn	138	Centar
+sr-Latn	139	Istegni
+sr-Latn	145	Portable
+sr-Latn	146	Roaming
+sr-Latn	147	Resetuj
+sr-Latn	148	Otvori poslednji fajl
+sr-Latn	150	Osobine fajla
+sr-Latn	152	Ukloni efekte
+sr-Latn	153	Skroluj do vrha
+sr-Latn	154	Skroluj do dna
+sr-Latn	155	Iseci
+sr-Latn	156	Trajno obriši
+sr-Latn	157	Jezik
+sr-Latn	159	Sledeća datoteka u istoriji
+sv	1	Öppna
+sv	2	Spara som
+sv	3	Kopiera bild
+sv	4	Kopiera sökväg
+sv	5	Visa i mapp
+sv	6	Hämta igen
+sv	7	Stäng programmet
+sv	10	Föregående bild
+sv	11	Nästa bild
+sv	12	Zooma för att passa
+sv	13	Ursprunglig storlek:
+sv	14	Zooma in
+sv	15	Zooma ut
+sv	16	Fullskärm
+sv	18	Fäst A
+sv	21	Rotera höger
+sv	22	Rotera vänster
+sv	25	Bildinformation
+sv	30	Hjälp
+sv	31	Om
+sv	40	Visa bildgalleri
+sv	41	Sök
+sv	43	Lägg till favorit
+sv	44	Favoriter
+sv	45	Senaste filer
+sv	46	Filhistorik är aktiverad
+sv	47	Lägg fönstret överst
+sv	48	Filnamn
+sv	49	Bakåt
+sv	50	Filstorlek
+sv	51	Filtillägg
+sv	54	Slumpad
+sv	60	Beskär
+sv	61	Ändra bildstorlek
+sv	64	Oskärpa
+sv	65	Skärpa
+sv	72	Skillnad
+sv	73	Delad
+sv	74	Batch ändra storlek
+sv	75	Skriv ut
+sv	77	Öppna med...
+sv	78	Radera fil
+sv	79	Ändra filnamn
+sv	80	Duplicera fil
+sv	81	Nytt fönster
+sv	82	Använd som bakgrundsbild
+sv	83	Ny flik
+sv	86	Filassociationer
+sv	87	Klistra in
+sv	88	Sök i undermappar
+sv	97	Full sökkväg
+sv	98	Stäng flik
+sv	99	Kopiera fil
+sv	101	filer
+sv	102	Visa
+sv	103	Sortera filer efter
+sv	104	Jämförelse
+sv	105	Inställningar
+sv	106	Effekter
+sv	107	Ge omdöme
+sv	109	Stäng bild
+sv	115	Inställningar
+sv	116	Synkroniserad
+sv	117	Blinka
+sv	118	Byt A/B
+sv	119	Föregående mapp
+sv	120	Nästa mapp
+sv	121	Föregående arkiv
+sv	122	Nästa arkiv
+sv	123	Mittfönster
+sv	124	Maximera
+sv	125	Minimera
+sv	126	Återställ ner
+sv	127	Base64-bild
+sv	128	SVG-bild
+sv	129	Starta om programmet
+sv	132	Använd som bakgrundsbild
+sv	135	Visa användargränssnitt
+sv	136	Auto-anpassa fönster
+sv	137	Flisa
+sv	138	Centrera
+sv	139	Sträck
+sv	145	Portable
+sv	146	Roaming
+sv	147	Återställ
+sv	148	Öppna senaste filen
+sv	150	Filegenskaper
+sv	152	Rensa effekter
+sv	153	Rulla till toppen
+sv	154	Rulla till botten
+sv	155	Klipp
+sv	156	Ta bort permanent
+sv	157	Språk
+sv	159	Nästa fil i historiken
+tr	1	Aç
+tr	2	Farklı kaydet
+tr	3	Görüntüyü kopyala
+tr	4	Dosya yolunu kopyala
+tr	5	Klasörde göster
+tr	6	Yeniden yükle
+tr	7	Tüm uygulamayı kapat
+tr	10	Önceki görüntü
+tr	11	Sonraki görüntü
+tr	12	Pencereye sığdır
+tr	13	Orijinal boyut:
+tr	14	Yakınlaştır
+tr	15	Uzaklaştır
+tr	16	Tam ekran
+tr	18	A'yı sabitle
+tr	21	Sağa döndür
+tr	22	Sola döndür
+tr	25	Görüntü Bilgisi
+tr	30	Yardım
+tr	31	Hakkında
+tr	40	Fotoğraf galerisini göster
+tr	41	Ara
+tr	43	Favorilere ekle
+tr	44	Favoriler
+tr	45	Son dosyalar
+tr	46	Dosya geçmişi etkin
+tr	47	Diğer pencerelerin üstünde kal
+tr	48	Dosya adı
+tr	49	Tersine çevir
+tr	50	Dosya boyutu
+tr	51	Dosya uzantısı
+tr	54	Rastgele
+tr	60	Kırp
+tr	61	Görüntüyü yeniden boyutlandır
+tr	64	Bulanıklaştırma
+tr	65	Keskinleştir
+tr	72	Fark
+tr	73	Bölme
+tr	74	Toplu Yeniden Boyutlandırma
+tr	75	Yazdır
+tr	77	Birlikte aç...
+tr	78	Dosyayı sil
+tr	79	Dosyayı yeniden adlandır
+tr	80	Görüntüyü çoğalt
+tr	81	Yeni pencere
+tr	82	Duvar kağıdı olarak ayarla
+tr	83	Yeni sekme
+tr	86	Dosya ilişkilendirmeleri
+tr	87	Yapıştır
+tr	88	Alt dizinlerde ara
+tr	97	Tam dosya yolu
+tr	98	Sekmeyi kapat
+tr	99	Dosyayı kopyala
+tr	101	Dosyalar
+tr	102	Görünüm
+tr	103	Dosyaları şuna göre sırala
+tr	104	Karşılaştırma
+tr	105	Ayarlar
+tr	106	Efektler
+tr	107	Derecelendirme ayarla
+tr	109	Resmi kapat
+tr	115	Ayarlar
+tr	116	Eşzamanlı
+tr	117	Yanıp sönme
+tr	118	A/B'yi değiştir
+tr	119	Önceki klasöre git
+tr	120	Sonraki klasöre git
+tr	121	Önceki arşiv
+tr	122	Sonraki arşiv
+tr	123	Pencereyi ortala
+tr	124	Büyüt
+tr	125	Küçült
+tr	126	Küçült
+tr	127	Base64 görüntüsü
+tr	128	SVG görüntüsü
+tr	129	Uygulamayı yeniden başlat
+tr	132	Duvar kağıdı olarak ayarla
+tr	135	Arayüzü göster
+tr	136	Pencereye otomatik sığdır
+tr	137	Döşe
+tr	138	Ortala
+tr	139	Genişlet
+tr	145	Portable
+tr	146	Roaming
+tr	147	Sıfırla
+tr	148	Son dosyayı aç
+tr	150	Dosya özellikleri
+tr	152	Efektleri temizle
+tr	153	En üste kaydır
+tr	154	En alta kaydır
+tr	155	Kes
+tr	156	Kalıcı olarak sil
+tr	157	Dil
+tr	159	Geçmişteki sonraki dosya
+vi	1	Mở
+vi	2	Lưu thành
+vi	3	Sao chép Hình ảnh
+vi	4	Sao chép Đường dẫn Tệp
+vi	5	Hiện trong Thư mục
+vi	6	Tải lại
+vi	7	Đóng Tất cả Phần mềm
+vi	10	Hình ảnh Trước đó
+vi	11	Hình ảnh Tiếp theo
+vi	12	Phóng Vừa Đủ
+vi	13	Cỡ Gốc:
+vi	14	Phóng to
+vi	15	Thu nhỏ
+vi	16	Toàn Màn hình
+vi	18	Ghim A
+vi	21	Xoay Phải
+vi	22	Xoay Trái
+vi	25	Thông tin Hình ảnh
+vi	30	Trợ giúp
+vi	31	Về Wanned View
+vi	40	Hiện Bộ sưu tập Hình ảnh
+vi	41	Tìm kiếm
+vi	43	Thêm Mục Yêu thích
+vi	44	Mục Yêu thích
+vi	45	Hình ảnh Gần đây
+vi	46	Đã Bật Lịch sử Tệp
+vi	47	Luôn Hiện ở Các Cửa sổ Khác
+vi	48	Tên Tệp
+vi	49	Đảo ngược
+vi	50	Cỡ Tệp
+vi	51	Tệp Mở rộng
+vi	54	Ngẫu nhiên
+vi	60	Cắt bỏ
+vi	61	Đổi cỡ Hình ảnh
+vi	64	Làm mờ
+vi	65	Làm nét
+vi	72	Khác biệt
+vi	73	Chia đôi
+vi	74	Đổi cỡ Hàng loạt
+vi	75	In
+vi	77	Mở với...
+vi	78	Xóa Tệp
+vi	79	Đổi Tên Tệp
+vi	80	Tệp Trùng lặp
+vi	81	Cửa sổ Mới
+vi	82	Đặt thành Hình nền
+vi	83	Thẻ Mới
+vi	86	Liên kết Tệp
+vi	87	Dán
+vi	88	Tìm trong Các Thư mục Thành phần
+vi	97	Toàn Đường dẫn
+vi	98	Đóng Tác vụ
+vi	99	Sao chép Tệp
+vi	101	Tệp
+vi	102	Xem
+vi	103	Sắp xếp Tệp theo
+vi	104	So sánh
+vi	105	Cài đặt
+vi	106	Hiệu ứng
+vi	107	Đặt Sao Đánh giá
+vi	109	Đóng Hình ảnh
+vi	115	Cài đặt
+vi	116	Đồng bộ
+vi	117	Nhấp nháy
+vi	118	Đổi A/B
+vi	119	Điều hướng đến Thư mục Trước đó
+vi	120	Điều hướng đến Thư mục Tiếp theo
+vi	121	Lưu trữ Trước đó
+vi	122	Lưu trữ Mới
+vi	123	Tâm Cửa sổ
+vi	124	Tối đa
+vi	125	Tối thiểu
+vi	126	Khôi phục
+vi	127	Hình ảnh Hệ đếm 64
+vi	128	Hình ảnh SVG
+vi	129	Khởi động lại Phần mềm
+vi	132	Đặt thành Hình nền
+vi	135	Hiện Giao diện
+vi	136	Tự Vừa Cửa sổ
+vi	137	Ghép
+vi	138	Trung tâm
+vi	139	Kẽo dãn
+vi	145	Di động
+vi	146	Lưu động
+vi	147	Cài đặt lại
+vi	148	Mở Tệp Trước đó
+vi	150	Thuộc tính Tệp
+vi	152	Làm sạch Hiệu ứng
+vi	153	Cuộn Lên
+vi	154	Cuộn Cuối Trang
+vi	155	Cắt
+vi	156	Xóa Vĩnh viễn
+vi	157	Ngôn ngữ
+vi	159	Tệp Tiếp theo trong Lịch sử
+zh-CN	1	打开
+zh-CN	2	另存为
+zh-CN	3	复制图像
+zh-CN	4	复制文件路径
+zh-CN	5	在文件夹中显示
+zh-CN	6	重新载入
+zh-CN	7	关闭本应用程序
+zh-CN	10	上一张图片
+zh-CN	11	下一张图片
+zh-CN	12	缩放以适合
+zh-CN	13	原始大小:
+zh-CN	14	放大
+zh-CN	15	缩小
+zh-CN	16	全屏
+zh-CN	18	固定 A
+zh-CN	21	向右旋转
+zh-CN	22	向左旋转
+zh-CN	25	图像信息
+zh-CN	30	帮助
+zh-CN	31	关于
+zh-CN	40	显示图片相册
+zh-CN	41	搜索
+zh-CN	43	添加收藏
+zh-CN	44	收藏夹
+zh-CN	45	最近文件
+zh-CN	46	文件历史记录已启用
+zh-CN	47	窗口置顶
+zh-CN	48	文件名
+zh-CN	49	逆转
+zh-CN	50	文件大小
+zh-CN	51	文件拓展名
+zh-CN	54	随机
+zh-CN	60	裁剪
+zh-CN	61	调整图像大小
+zh-CN	64	模糊
+zh-CN	65	锐化
+zh-CN	72	差异
+zh-CN	73	分割
+zh-CN	74	批量调整尺寸
+zh-CN	75	打印
+zh-CN	77	打开使用
+zh-CN	78	删除文件
+zh-CN	79	重命名文件
+zh-CN	80	创建副本
+zh-CN	81	新窗口
+zh-CN	82	设置为背景
+zh-CN	83	新建标签页
+zh-CN	86	文件关联
+zh-CN	87	粘贴
+zh-CN	88	包含子目录中的图片
+zh-CN	97	完整路径
+zh-CN	98	关闭标签页
+zh-CN	99	复制文件
+zh-CN	101	文件
+zh-CN	102	视图
+zh-CN	103	排序方式
+zh-CN	104	比较
+zh-CN	105	设置
+zh-CN	106	特效
+zh-CN	107	设置星级评分
+zh-CN	109	关闭图像
+zh-CN	115	设置
+zh-CN	116	同步
+zh-CN	117	闪烁
+zh-CN	118	交换 A/B
+zh-CN	119	导航到上一个文件夹
+zh-CN	120	导航到下一个文件夹
+zh-CN	121	上一个压缩包
+zh-CN	122	下一个压缩包
+zh-CN	123	居中窗口
+zh-CN	124	最大化
+zh-CN	125	最小化
+zh-CN	126	退出全屏
+zh-CN	127	Base64 图片
+zh-CN	128	SVG 图片
+zh-CN	129	重新启动应用程序
+zh-CN	132	设置为背景
+zh-CN	135	顯示介面
+zh-CN	136	自动适应窗口
+zh-CN	137	平铺
+zh-CN	138	居中
+zh-CN	139	拉伸
+zh-CN	145	Portable
+zh-CN	146	Roaming
+zh-CN	147	重置
+zh-CN	148	打开最后一个文件
+zh-CN	150	文件属性
+zh-CN	152	清除效果
+zh-CN	153	滑动到顶部
+zh-CN	154	滑动到底部
+zh-CN	155	剪切
+zh-CN	156	永久删除
+zh-CN	157	语言
+zh-CN	159	历史记录中的下一个文件
+zh-TW	1	開啟
+zh-TW	2	另存新檔
+zh-TW	3	複製影像
+zh-TW	4	複製檔案路徑
+zh-TW	5	在資料夾中顯示
+zh-TW	6	重新載入
+zh-TW	7	關閉本應用程式
+zh-TW	10	上一張圖片
+zh-TW	11	下一張圖片
+zh-TW	12	縮放以適合
+zh-TW	13	原始大小:
+zh-TW	14	放大
+zh-TW	15	縮小
+zh-TW	16	全螢幕
+zh-TW	18	釘選 A
+zh-TW	21	向右旋轉
+zh-TW	22	向左旋轉
+zh-TW	25	影像資訊
+zh-TW	30	說明
+zh-TW	31	關於
+zh-TW	40	顯示圖片相簿
+zh-TW	41	搜尋
+zh-TW	43	加入我的最愛
+zh-TW	44	我的最愛
+zh-TW	45	最近檔案
+zh-TW	46	檔案歷程記錄已啟用
+zh-TW	47	視窗置頂
+zh-TW	48	檔名
+zh-TW	49	逆轉
+zh-TW	50	檔案大小
+zh-TW	51	檔案拓展名
+zh-TW	54	隨機
+zh-TW	60	裁剪
+zh-TW	61	調整影像尺寸
+zh-TW	64	模糊
+zh-TW	65	銳利化
+zh-TW	72	差異
+zh-TW	73	分割
+zh-TW	74	批次調整影像尺寸
+zh-TW	75	列印
+zh-TW	77	開啟使用
+zh-TW	78	刪除檔案
+zh-TW	79	重新命名檔案
+zh-TW	80	創建副本
+zh-TW	81	新視窗
+zh-TW	82	設定為背景
+zh-TW	83	新分頁
+zh-TW	86	檔案關聯
+zh-TW	87	貼上
+zh-TW	88	包含子目錄中的圖片
+zh-TW	97	完整路徑
+zh-TW	98	關閉分頁
+zh-TW	99	複製檔案
+zh-TW	101	檔案
+zh-TW	102	檢視
+zh-TW	103	排序方式
+zh-TW	104	比較
+zh-TW	105	設定
+zh-TW	106	特效
+zh-TW	107	設置星級評分
+zh-TW	109	關閉圖片
+zh-TW	115	設定
+zh-TW	116	同步
+zh-TW	117	閃爍
+zh-TW	118	交換 A/B
+zh-TW	119	導覽至上一個資料夾
+zh-TW	120	導覽至下一個資料夾
+zh-TW	121	上一個壓縮檔
+zh-TW	122	下一個壓縮檔
+zh-TW	123	視窗居中
+zh-TW	124	最大化
+zh-TW	125	最小化
+zh-TW	126	退出全螢幕
+zh-TW	127	Base64 圖片
+zh-TW	128	SVG 圖片
+zh-TW	129	重新啟動應用程式
+zh-TW	132	設定為背景
+zh-TW	135	顯示介面
+zh-TW	136	自動適應視窗
+zh-TW	137	平鋪
+zh-TW	138	居中
+zh-TW	139	拉伸
+zh-TW	145	Portable
+zh-TW	146	Roaming
+zh-TW	147	重設
+zh-TW	148	開啟最後一個檔案
+zh-TW	150	檔案屬性
+zh-TW	152	清除效果
+zh-TW	153	滑動到頂部
+zh-TW	154	滑動到底部
+zh-TW	155	剪下
+zh-TW	156	永久刪除
+zh-TW	157	語言
+zh-TW	159	歷史記錄中的下一個檔案

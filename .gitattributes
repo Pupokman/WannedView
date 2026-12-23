@@ -1,0 +1,2 @@
+# Include the Rust viewer, build script and examples in GitHub language statistics.
+*.rs linguist-language=Rust linguist-detectable=true

@@ -1,0 +1,12 @@
+<policymap>
+ <policy domain="delegate" rights="none" pattern="*"/>
+ <policy domain="filter" rights="none" pattern="*"/>
+ <policy domain="path" rights="none" pattern="@*"/>
+ <policy domain="resource" name="thread" value="2"/>
+ <policy domain="resource" name="time" value="45"/>
+ <policy domain="resource" name="width" value="40000"/>
+ <policy domain="resource" name="height" value="40000"/>
+ <policy domain="resource" name="memory" value="768MiB"/>
+ <policy domain="resource" name="map" value="256MiB"/>
+ <policy domain="resource" name="disk" value="1GiB"/>
+</policymap>

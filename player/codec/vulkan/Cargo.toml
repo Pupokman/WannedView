@@ -1,0 +1,28 @@
+[package]
+name = "gpu-video"
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+publish = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+default = []
+expose-parsers = []
+expose-backends = []
+wgpu = []
+transcoder = []
+_metal-interop = []
+
+[dependencies]
+ash = "0.38"
+bytes = "1"
+h264-reader = "0.8"
+memchr = "2.7.4"
+rustc-hash = "2.1.1"
+thiserror = "2"
+tracing = "0.1.40"
+

@@ -1,0 +1,125 @@
+Wanned View 7.0.0 • Windows x64
+
+Start in the source root with Python 3.12+, Rust 1.100.1 (including the
+x86_64-pc-windows-gnu standard library), MinGW-w64 GCC with windres and NSIS 3.
+Use a short writable path. The Python helper verifies and extracts Cargo
+archives and the SDL2 import library into target. Cargo builds with --frozen.
+The offline archive WannedView-7.0.0-Source.zip includes the dependency
+archives and runtime helpers. Git clones and GitHub-generated source
+snapshots omit these binaries. Before building a clone, run once
+    python3 Build/restore.py
+or supply the downloaded release archive locally
+    python3 Build/restore.py /path/to/WannedView-7.0.0-Source.zip
+On Windows use python in place of python3. This restores only files
+listed in third-party/SHA256SUMS and Build/runtime.sha256. No network
+is needed when using the complete offline source archive.
+
+Linux cross build (tested on Debian, MinGW-w64 GCC posix)
+    bash Build.sh
+
+Windows native build (GNU toolchain on PATH)
+    Build.cmd
+
+The Linux script uses Build/avc.profdata for H.264 and Build/av1.profdata
+for AV1. Build.cmd builds both decoders without profile feedback. Both produce WannedView7.exe
+in bundle, Media/wvmedia.dll and Media/wannedmedia.exe beneath it, and an
+NSIS installer in the project root.
+
+Linux tests (host SDL2, libass and FFmpeg CLI for test fixtures)
+    python3 Build/offline.py
+    export CARGO_HOME="$PWD/target/cargo-home"
+    cargo test --lib --release --frozen
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy cargo test --manifest-path player/Cargo.toml --lib --release --frozen
+
+Build/train-avc.sh and Build/train-av1.sh regenerate the training profiles
+using llvm-profdata from the matching Rust toolchain. The AV1 training set
+consists of three synthetic clips with motion, noise and color bars.
+Use a clean Cargo target directory when changing profiles or wrappers.
+For Linux CPU comparisons with the profile used in distributed builds, use
+    RUSTC_WRAPPER="$PWD/Build/avc-profile.sh" cargo build --manifest-path player/Cargo.toml --release --bin wannedmedia --frozen
+To run the entire presentation loop without a display or audio device use
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy player/target/release/wannedmedia /path/to/media
+The diagnostic line counts completed frames, audio underruns and presentations
+over 33.33 ms late. It also records first frame and clock startup separately.
+A dummy output cannot measure monitor scanout, GPU or audio-device latency.
+
+The off-screen Rust layout preview uses DejaVu Sans for the text.
+    cargo run --release --frozen --example home_preview -- preview.png
+Regenerate the bundled audio window artwork from src/logo.png with
+    cargo run --release --frozen --example player_icon
+
+Optional WebM/MKV decode, seek and output check on Linux
+    WV_VERIFY=1 WV_INPUT=/absolute/path/to/movie.webm cargo test --manifest-path player/Cargo.toml --lib --release --frozen web_check -- --ignored --nocapture
+Set WV_DUMP to a writable path stem for raw YUV420 and interleaved PCM16LE.
+Omit both WV_VERIFY and WV_DUMP to measure decoding without seeking or saving.
+The media engine uses no FFmpeg executables or libraries for playback.
+Runtime GPU selection is automatic. On actual Windows hardware look for NVDEC
+in the player title. NVDEC · VRAM indicates driver-to-texture transfers on
+the GPU. NVDEC · RAM indicates the host-buffer fallback. nvdec_vram counts
+presented frames delivered via CUDA and D3D11. Compare it with nvdec and
+frames in stderr after a complete run without seeking. The CPU label
+indicates software video decoding. No hardware measurement is implied.
+The shared texture path is tied to the packaged SDL 2.32.10 implementation.
+Recheck the SRV layout before updating SDL. Test seek, paused redraw, resize,
+file end/drain and exit with an active producer on an NVIDIA Windows PC.
+The generated fixture script Build/test-tracks.sh requires FFmpeg with x265.
+Set WV_TRACKS to the absolute directory where you ran the fixture script
+and run the two ignored check_ tests for multitrack and HEVC coverage.
+
+The local rav1d 1.1.0 derivative is in player/codec/rav1d. Its x86-64
+8-bit CDEF and motion compensation use Rust std::arch SSE2 intrinsics.
+Other targets and high bit depths use the portable implementation. No
+external AV1 library or assembler is used. The decoder tests accept
+WV_AV1_TEST_THREADS and WV_AV1_TEST_DELAY to compare scheduling policies.
+These variables are ignored by production builds.
+
+Optional controls test for the AV1 queue and texture staging on Linux
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy WV_CONTROL_CLIP=/absolute/path/to/movie.mp4 cargo test --manifest-path player/Cargo.toml --lib --release --frozen avc_controls -- --ignored --nocapture
+The historical test name also covers AV1 media. It runs pause, single-frame
+advance, seek, mute, resume and exit in a separate SDL process.
+
+The Windows display thread requests multimedia scheduling and uses a high
+resolution waitable timer for staged pictures. Both are optional at runtime.
+Software output uses the decoder worker for planar downscaling when the
+viewport fits within half the source dimensions. The full-resolution
+web_check test never requests a smaller viewport.
+
+Preview 22 performance checks
+
+The test binary reports av1_pool, frame_contexts, queue, active_min and
+adjustments after a complete software AV1 decode. The last two describe
+how the decoder reacted to queue pressure. A throughput test consumes
+every picture immediately, so the workers normally remain active.
+
+For playback, present_late_ms measures the largest positive time offset
+after SDL_RenderPresent returns relative to a timed frame's target.
+over_33ms counts offsets above 1/30 second. The initial picture precedes
+the playback clock. first_ms and clock_ms report startup separately.
+Dummy SDL tests exercise the software renderer and audio queue. They
+cannot measure physical scanout, NVDEC, or Windows desktop composition.
+
+The decoder uses up to 10 workers and up to 5 parallel frame contexts.
+On memory-constrained Windows systems the pool is limited to 4 workers
+and 2 contexts. The ready queue holds 2 to 14 buffers, targeting up to 96 MiB
+of visible YUV data, or 24 MiB with little RAM free. This is independent
+of reference pictures, display textures and codec working storage.
+
+At 24 fps through UHD, software AV1 uses up to 4 workers and 2 frame
+contexts. The ready queue targets 240 ms and a 60 MiB budget (24 MiB
+under memory pressure). The minimum is two pictures. GPU presentation
+uses three NV12 slots. Hardware tests require the actual Windows driver.
+
+Preview 22 counts every positive post-present delay in late_frames and
+reports its maximum as max_delay_ms. over_1ms and over_33ms are subsets.
+max_early_ms is the largest lead. timed_frames excludes the initial still,
+paused frames and manual steps. No tolerance is subtracted from delays.
+The adaptive submission margin for staged frames is 2 to 3 ms.
+In software AV1 playback, 3.2 to 9 MP streams through 24.1 fps use one
+frame context unless sampled packet size exceeds 0.25 bits/pixel/frame.
+The scaler can consume frames on a separate thread through a synchronous
+channel. At a small viewport with adequate memory, the queue may grow
+to ten buffers with a seven-picture startup target. Early presentation
+and actual clock start are separate metrics.
+If the scaled queue repeatedly falls to half capacity, the AV1 worker can enable a
+second frame context at a sync sample with a new sequence header and no
+pending output. Additional decoding capacity then takes priority over RAM.

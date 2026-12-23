@@ -1,0 +1,9 @@
+Wanned View 7.0.0
+Copyright (c) 2026 Wanned
+GNU General Public License version 3
+
+Localization material
+Copyright (c) 2017-2024 by Ruben Negendahl.
+Modified December 2026. GNU General Public License version 3.
+
+See LICENSE.txt, Rust-Licenses.txt and the notices in the component directories.

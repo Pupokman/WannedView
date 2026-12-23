@@ -1,0 +1,736 @@
+mod captions;
+mod mjpeg;
+mod music;
+mod native;
+mod pacing;
+#[cfg(windows)]
+mod playback_timer;
+mod qtrle;
+mod scale420;
+#[cfg(target_arch = "x86_64")]
+mod software_rgb;
+#[cfg(windows)]
+mod track_menu;
+
+#[cfg(windows)]
+mod subtitle_loader;
+mod yuv;
+use std::{
+    ffi::{c_void, CString},
+    path::Path,
+    time::Instant,
+};
+type Ptr = *mut c_void;
+mod engine;
+#[allow(warnings)]
+#[cfg_attr(windows, path = "win.rs")]
+#[cfg_attr(not(windows), path = "linux.rs")]
+mod ffi;
+use engine::*;
+struct Track(Ptr);
+impl Drop for Track {
+    fn drop(&mut self) {
+        unsafe { track_free(self.0) }
+    }
+}
+fn string(s: &str) -> CString {
+    CString::new(s).unwrap()
+}
+fn stamp(t: f64) -> String {
+    let s = t as u64;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+fn clamp(t: f64, total: f64) -> f64 {
+    t.clamp(0., if total > 0. { total } else { f64::MAX })
+}
+unsafe fn play(path: &Path) -> Result<(), &'static str> {
+    let opened = Instant::now();
+    let mut first_picture = None;
+    let mut clock_start = None;
+    let mut worst_picture = 0;
+    let mut late_presentations = 0u64;
+    let mut peak_present = 0.0f64;
+    let mut ahead = 0.0f64;
+    let mut late_count = 0u64;
+    let mut paced_count = 0u64;
+    let mut over_one = 0u64;
+    let mut pace = pacing::Pacer::default();
+    let file = string(&path.to_string_lossy());
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut music = music::Music::open(path);
+    let mut video = Track(std::ptr::null_mut());
+    let mut audio = Track(std::ptr::null_mut());
+    let hw = std::env::var_os("WV_SOFTWARE").is_none();
+    let mut rust_container = false;
+    let mut tracks = native::Selection::default();
+    let mut active = 0usize;
+    if let Some((v, a, choices)) = open_choices(path) {
+        tracks = choices;
+        video = Track(v);
+        audio = Track(a);
+        rust_container = true;
+    }
+    let local_audio = local_sound(audio.0);
+    let rust_audio = music.is_some() || local_audio.is_some();
+    let has_video = !video.0.is_null();
+    let has_audio = music.is_some() || !audio.0.is_null();
+    if !has_video && !has_audio {
+        return Err("Нет поддерживаемых дорожек");
+    }
+    let mut total = music
+        .as_ref()
+        .map_or_else(|| duration(video.0).max(duration(audio.0)), |m| m.length);
+    if init_player(file.as_ptr(), has_video as i32) == 0 {
+        return Err("Не удалось создать окно");
+    }
+    if hw && rust_container {
+        select_acceleration(video.0);
+    }
+    let sound = has_audio
+        && sound_open(
+            music
+                .as_ref()
+                .map_or(local_audio.map_or(48000, |a| a.0), |m| m.rate as i32),
+            music
+                .as_ref()
+                .map_or(local_audio.map_or(2, |a| a.1), |m| m.channels()),
+        ) != 0;
+    if !sound && !has_video {
+        return Err("Нет устройства вывода звука");
+    }
+    let mut subs = captions::external(path);
+    let mut selected = usize::from(!subs.is_empty());
+    subs.append(&mut tracks.subtitles);
+    let mut offset = 0i32;
+    set_delay(offset);
+    if selected > 0 {
+        subtitle(subs[0].1.as_ptr())
+    }
+    if !tracks.labels.is_empty() || !subs.is_empty() {
+        eprintln!(
+            "sound_tracks={} subtitles={}",
+            tracks.labels.len(),
+            subs.len()
+        )
+    }
+    let mut jpeg_frames = 0u64;
+    let mut qtrle_frames = 0u64;
+    let (mut av1_frames, mut vp9_frames, mut nv_frames) = (0u64, 0u64, 0u64);
+    let mut direct_nv = 0u64;
+    let mut last_video_kind = 0;
+    let mut avc_frames = 0u64;
+    let mut d3d_frames = 0u64;
+    let mut vk_frames = 0u64;
+    let mut bitmap_frames = 0u64;
+
+    let mut v_end = !has_video;
+    let mut a_end = !sound;
+    let mut pending = None;
+    let mut stage = Stage::new();
+    let mut staged_count = 0u64;
+    let mut stage_peak = 0.0f64;
+    let mut pos = 0.;
+    let mut target = 0.;
+    let mut volume = 100;
+    let mut previous = 100;
+    let mut paused = false;
+    let mut dirty = true;
+    let mut ui = true;
+    let mut last = Instant::now();
+    let mut start = last;
+    let mut base = 0.;
+    let mut second = u64::MAX;
+
+    let mut loop_a = None;
+    let mut loop_b = None;
+    let mut step = false;
+    let mut wait = 0;
+    let mut started = false;
+    let mut frames = 0u64;
+    let mut audio_blocks = 0u64;
+    let mut cache: f64 = if timed_video(video.0) {
+        0.40
+    } else if has_video {
+        0.16
+    } else {
+        0.28
+    };
+    let mut last_refill = Instant::now();
+    let mut audio_clock = 0.;
+    let mut audio_valid = false;
+    let mut seek_preview = false;
+    let timed = timed_video(video.0);
+    #[cfg(windows)]
+    let frame_timer = playback_timer::PlaybackTimer::new(timed);
+    let mut starved = false;
+    let mut underruns = 0u64;
+    let mut worst_decode = 0.0f64;
+    let mut worst_upload = 0.0f64;
+    let mut worst_draw = 0.0f64;
+    let mut worst_event = 0.0f64;
+    let mut peak_late = 0.0f64;
+    // Prepare textures shortly before their display time. A bounded,
+    // smoothed estimate avoids an extra refresh on slower renderers.
+    let mut upload_lead = 0.001f64;
+    loop {
+        let mut displayed_pts = None;
+        let mut staged = false;
+        let mut fraction = 0.;
+        let polling = Instant::now();
+        #[cfg(windows)]
+        let event_wait = if started && !paused && wait > 0 && stage.ready() {
+            // Avoid rounding AV1/VP9 timestamps to whole milliseconds.
+            if ffi::SDL_HasEvents(ffi::SDL_FIRSTEVENT, ffi::SDL_LASTEVENT) != 0
+                || frame_timer.wait(
+                    pending.unwrap_or(pos) - base - start.elapsed().as_secs_f64() - pace.lead(),
+                )
+            {
+                0
+            } else {
+                wait
+            }
+        } else {
+            wait
+        };
+        #[cfg(not(windows))]
+        let event_wait = if started && !paused && wait > 0 && stage.ready() {
+            // Keep SDL interruptible for most of the wait, then finish with
+            // a sub-millisecond resolution timer, without busy polling.
+            let remaining =
+                pending.unwrap_or(pos) - base - start.elapsed().as_secs_f64() - pace.lead();
+            if remaining > 0.009 {
+                ((remaining - 0.006) * 1000.).floor().min(30.) as i32
+            } else {
+                if remaining > 0.
+                    && ffi::SDL_HasEvents(ffi::SDL_FIRSTEVENT, ffi::SDL_LASTEVENT) == 0
+                {
+                    std::thread::sleep(std::time::Duration::from_secs_f64(remaining));
+                }
+                0
+            }
+        } else {
+            wait
+        };
+        let key = event(event_wait, &mut fraction);
+        if started && !paused && wait >= 0 {
+            worst_event = worst_event.max(polling.elapsed().as_secs_f64() - wait as f64 / 1000.);
+        }
+        if !paused && started {
+            pos = base + start.elapsed().as_secs_f64();
+            let remaining = buffered();
+            if audio_valid && remaining > 0.0 && !stage.ready() {
+                let diff = audio_clock - remaining - pos;
+                // SDL reports audio in device-sized blocks. Smooth the
+                // quantization instead of advancing half a frame at once.
+                if diff.abs() > 0.025 && diff.abs() < 0.75 {
+                    let correction = if timed {
+                        (diff * 0.1).clamp(-0.002, 0.002)
+                    } else {
+                        diff
+                    };
+                    base += correction;
+                    pos += correction;
+                }
+            }
+            if sound && !a_end && remaining == 0. {
+                if !starved {
+                    underruns += 1;
+                    starved = true;
+                }
+            } else {
+                starved = false;
+            }
+            if !a_end && remaining <= 0.001 && last_refill.elapsed().as_secs_f64() > 0.1 {
+                cache = (cache + 0.08).min(0.65);
+                last_refill = Instant::now();
+            }
+        }
+        let mut jump = None;
+        if key != 0 {
+            last = Instant::now();
+            // Mouse motion only reveals hidden controls. The UI has no hover state.
+            dirty |= !ui || key != 'u' as i32;
+            ui = true;
+            let action = char::from_u32(key as u32).unwrap_or_default();
+            #[allow(unused_mut)]
+            let mut command = match action {
+                't' if tracks.audio.len() > 1 => 100 + (active + 1) % tracks.audio.len(),
+                'j' if !subs.is_empty() => 200 + (selected + 1) % (subs.len() + 1),
+                '[' => 301,
+                ']' => 302,
+                'k' => 303,
+                _ => 0,
+            };
+            #[cfg(windows)]
+            if action == 'p' && has_video {
+                pause_audio(1);
+                let before = Instant::now();
+                command = track_menu::show(&tracks.labels, active, &subs, selected, offset);
+                start += before.elapsed();
+                if started && !paused {
+                    pause_audio(0)
+                }
+            }
+            match command {
+                100..=123 if sound && command - 100 != active => {
+                    let changed = switch_audio(audio.0, &mut tracks, &mut active, command - 100);
+                    eprintln!("audio_selected={} changed={changed}", active + 1);
+                    total = duration(video.0).max(duration(audio.0));
+                    // Reset just the device clock. A language change must not
+                    // rebuild video references or restart the GPU decoder.
+                    if seek_to(audio.0, pos) == 0 {
+                        return Err("Не удалось переключить аудиодорожку");
+                    }
+                    audio_valid = false;
+                    a_end = false;
+                    started = false;
+                    base = pos;
+                    target = pos;
+                }
+                200..=299 if command - 200 <= subs.len() => {
+                    selected = command - 200;
+                    subtitle(if selected == 0 {
+                        std::ptr::null()
+                    } else {
+                        subs[selected - 1].1.as_ptr()
+                    });
+                    eprintln!("subtitle_selected={selected}");
+                }
+                301..=303 => {
+                    offset = match command {
+                        301 => offset - 100,
+                        302 => offset + 100,
+                        _ => 0,
+                    }
+                    .clamp(-60000, 60000);
+                    set_delay(offset)
+                }
+                _ => {}
+            }
+            match action {
+                'q' => break,
+                'f' => fullscreen(),
+                ' ' => {
+                    paused = !paused;
+                    // After stepping or seeking while paused the next picture
+                    // may require a new reference chain. Prime before audio.
+                    if !paused && timed && !v_end && pending.is_none() {
+                        started = false;
+                    }
+                    base = pos;
+                    start = last;
+                    pause_audio((paused || !started) as i32)
+                }
+                '<' => jump = Some(pos - 5.),
+                '>' => jump = Some(pos + 5.),
+                's' => jump = Some(total * fraction),
+                '+' => volume = (volume + 5).min(100),
+                '-' => volume = (volume - 5).max(0),
+                'v' => volume = (fraction.clamp(0., 1.) * 100.) as i32,
+                'm' => {
+                    if volume == 0 {
+                        volume = previous
+                    } else {
+                        previous = volume;
+                        volume = 0
+                    }
+                }
+                'a' => {
+                    loop_a = Some(pos);
+                    loop_b = None
+                }
+                'b' => {
+                    if loop_a.is_some_and(|a| pos > a + 0.1) {
+                        loop_b = Some(pos)
+                    }
+                }
+                'c' => {
+                    loop_a = None;
+                    loop_b = None
+                }
+                '.' if !v_end => {
+                    pause_audio(1);
+                    paused = true;
+                    step = true
+                }
+                _ => {}
+            }
+        }
+        if loop_b.is_some_and(|b| pos >= b) {
+            jump = loop_a
+        }
+        if let Some(to) = jump {
+            target = clamp(to, total);
+            pace = pacing::Pacer::default();
+            audio_valid = false;
+            if total > 0. {
+                target = target.min((total - 0.05).max(0.));
+            }
+            seek_preview = paused;
+            if has_video && seek_to(video.0, target) == 0 {
+                return Err("Не удалось перемотать видео");
+            }
+            if sound
+                && !music
+                    .as_mut()
+                    .map_or_else(|| seek_to(audio.0, target) != 0, |m| m.seek(target))
+            {
+                return Err("Не удалось перемотать звук");
+            }
+            pause_audio(1);
+            clear_audio();
+            started = false;
+            pending = None;
+            pos = target;
+            base = target;
+            v_end = !has_video;
+            a_end = !sound;
+            step = paused && has_video;
+            dirty = true;
+        }
+        if ui && !paused && last.elapsed().as_secs_f64() > 2. && !stage.ready() {
+            ui = false;
+            dirty |= !timed || v_end;
+        }
+        if dirty || step || paused {
+            stage.cancel();
+        }
+        if !paused || step || !started {
+            // With a safe amount of audio already queued, give an imminent
+            // presentation priority. Refill immediately after the swap.
+            let due =
+                started && !paused && stage.ready() && pending.is_some_and(|p| p - pos <= 0.005);
+            for _ in 0..24 {
+                if a_end || buffered() >= if due { cache * 0.5 } else { cache } {
+                    break;
+                }
+                if let Some(m) = music.as_mut() {
+                    match m.pump(volume) {
+                        Ok(queued) => a_end = !queued,
+                        Err(()) => return Err("Ошибка декодирования музыки"),
+                    }
+                } else {
+                    let mut pts = 0.;
+                    match decode(audio.0, &mut pts) {
+                        0 => a_end = true,
+                        -1 => return Err("Ошибка звуковой дорожки"),
+                        _ if pts + 0.012 < target => continue,
+                        _ => {
+                            let before = buffered();
+                            let queued = enqueue(audio.0, volume);
+                            if queued == 0 {
+                                return Err("Ошибка вывода звука");
+                            }
+                            audio_clock = pts + buffered() - before;
+                            audio_valid = true;
+                        }
+                    }
+                }
+                if !a_end {
+                    audio_blocks += 1
+                }
+            }
+            for _ in 0..12 {
+                if v_end {
+                    break;
+                }
+                if pending.is_none() {
+                    let mut pts = 0.;
+                    let before = Instant::now();
+                    let result = decode(video.0, &mut pts);
+                    if started && !paused {
+                        worst_decode = worst_decode.max(before.elapsed().as_secs_f64());
+                    }
+                    match result {
+                        0 => {
+                            v_end = true;
+                            break;
+                        }
+                        -1 if hevc(video.0)=>return Err("Для HEVC нужен совместимый декодер NVIDIA NVDEC и поддерживаемый профиль видео"),
+                        -1 => return Err("Ошибка декодирования видео"),
+                        _ => pending = Some(pts),
+                    }
+                }
+                let pts = pending.unwrap();
+                // Decode and upload can span most of a refresh period. Avoid
+                // waiting the same time twice after doing that work.
+                if started && !paused {
+                    pos = base + start.elapsed().as_secs_f64();
+                }
+                // A silent movie has no device clock to catch up with.
+                // Do not discard its frames after a slow window repaint.
+                if pts + 0.001 < target || (sound && !timed && !step && pts < pos - 0.1) {
+                    pending = None;
+                    continue;
+                }
+                if timed && started && !paused && !step {
+                    peak_late = peak_late.max(pos - pts);
+                    // Present late pictures without stopping the audio clock.
+                }
+                // Use the slack before the next presentation rather than
+                // doing conversion, upload and drawing at its deadline.
+                if timed
+                    && started
+                    && !dirty
+                    && !paused
+                    && !step
+                    && !stage.ready()
+                    && pts - pos > 0.004
+                {
+                    let preparation = Instant::now();
+                    stage.prepare(video.0, pts, total, ui, volume);
+                    stage_peak = stage_peak.max(preparation.elapsed().as_secs_f64());
+                    pos = base + start.elapsed().as_secs_f64();
+                }
+                let lead = if stage.ready() {
+                    pace.lead()
+                } else if timed && started && !paused {
+                    upload_lead
+                } else {
+                    0.002
+                };
+                if !step && pts > pos + lead {
+                    break;
+                }
+                let before = Instant::now();
+                let kind = if let Some(kind) = stage.activate() {
+                    staged = true;
+                    staged_count += 1;
+                    kind
+                } else {
+                    upload(video.0)
+                };
+                if started && !paused && !staged {
+                    let upload_time = before.elapsed().as_secs_f64();
+                    worst_upload = worst_upload.max(upload_time);
+                    if timed && !step {
+                        upload_lead = (0.875 * upload_lead + 0.125 * (upload_time + 0.0007))
+                            .clamp(0.0008, 0.006);
+                        let left = pts - base - start.elapsed().as_secs_f64();
+                        if left > 0.001 {
+                            std::thread::sleep(std::time::Duration::from_secs_f64(
+                                (left - 0.0006).min(0.006),
+                            ));
+                        }
+                    }
+                }
+                if kind == 8 {
+                    av1_frames += 1
+                }
+                if kind == 9 {
+                    vp9_frames += 1
+                }
+                if kind != last_video_kind {
+                    second = u64::MAX;
+                    last_video_kind = kind
+                }
+                if kind == 11 {
+                    direct_nv += 1
+                }
+                if kind == 10 || kind == 11 {
+                    nv_frames += 1
+                }
+                if kind == 7 {
+                    vk_frames += 1;
+                }
+                if kind == 6 {
+                    d3d_frames += 1;
+                }
+                if kind == 5 {
+                    avc_frames += 1;
+                }
+                if kind == 4 {
+                    bitmap_frames += 1;
+                }
+                if kind == 3 {
+                    qtrle_frames += 1;
+                }
+                if kind == 2 {
+                    jpeg_frames += 1;
+                }
+                if kind == 0 {
+                    return Err("Ошибка вывода кадра");
+                }
+                if timed && started && !paused && !step {
+                    displayed_pts = Some(pts);
+                }
+                frames += 1;
+                pending = None;
+                dirty = true;
+                if step {
+                    step = false;
+                    pos = pts;
+                    base = pos;
+                    audio_valid = false;
+                    if seek_preview {
+                        seek_preview = false;
+                        break;
+                    }
+                    if sound {
+                        clear_audio();
+                        target = pos;
+                        a_end = !music
+                            .as_mut()
+                            .map_or_else(|| seek_to(audio.0, pos) != 0, |m| m.seek(pos));
+                    }
+                }
+                break;
+            }
+        }
+        // Updating the window caption doesn't change an existing video
+        // texture. Preserve a staged picture across whole-second changes.
+        dirty |= !has_video && second != pos as u64;
+        if dirty && !staged {
+            stage.cancel();
+        }
+        if dirty {
+            let before = Instant::now();
+            if staged {
+                stage.present();
+            } else if !draw(video.0, pos, total, paused as i32, ui as i32, volume) {
+                return Err("Ошибка вывода видео");
+            }
+            if started && !paused {
+                worst_draw = worst_draw.max(before.elapsed().as_secs_f64());
+            }
+            if frames > 0 && first_picture.is_none() {
+                first_picture = Some(opened.elapsed().as_secs_f64());
+            }
+            // Measure past SDL_RenderPresent too. The original max_late_ms
+            // records readiness before texture upload.
+            if let Some(pts) = displayed_pts {
+                let delay = base + start.elapsed().as_secs_f64() - pts;
+                paced_count += 1;
+                late_count += u64::from(delay > 0.);
+                over_one += u64::from(delay > 0.001);
+                ahead = ahead.max(-delay);
+                if staged {
+                    pace.record(delay);
+                }
+                if delay > peak_present {
+                    peak_present = delay;
+                    worst_picture = frames;
+                }
+                late_presentations += u64::from(delay > 1.0 / 30.0);
+            }
+            dirty = false
+        }
+        // Do window-manager work after presentation, never on the deadline.
+        if second != pos as u64 || key != 0 {
+            second = pos as u64;
+            let mut label = String::new();
+            if tracks.labels.len() > 1 {
+                label.push_str(&format!("  Аудио {}/{}", active + 1, tracks.labels.len()))
+            }
+            if selected > 0 {
+                label.push_str(&format!(
+                    "  Субтитры {}/{} {offset:+} мс",
+                    selected,
+                    subs.len()
+                ))
+            }
+            title(
+                string(&format!(
+                    "{}   {} / {}   {}%  {}  {}{label}  — Wanned View",
+                    name,
+                    stamp(pos),
+                    stamp(total),
+                    volume,
+                    if loop_b.is_some() { "A–B" } else { "" },
+                    if last_video_kind == 11 {
+                        "NVDEC · VRAM"
+                    } else if last_video_kind == 10 {
+                        "NVDEC · RAM"
+                    } else if av1_frames != 0 {
+                        "AV1 · CPU"
+                    } else if vp9_frames != 0 {
+                        "VP9 · CPU"
+                    } else {
+                        ""
+                    }
+                ))
+                .as_ptr(),
+            );
+        }
+        // A first draw can compile shaders and resolve subtitle fonts.
+        // Anchor the clock after presenting it, so this cost does not drop the next frames.
+        // Present the first picture immediately, then let the AVC worker
+        // prepare the next picture before starting the audio clock.
+        let primed = if timed && !paused {
+            v_end || pending.is_some()
+        } else {
+            v_end || frames > 0 || pending.is_some()
+        };
+        if !started && (a_end || buffered() > 0.) && primed {
+            if !paused && timed && !v_end {
+                prime_video(video.0);
+            }
+            if clock_start.is_none() {
+                clock_start = Some(opened.elapsed().as_secs_f64());
+            }
+            started = true;
+            start = Instant::now();
+            base = pos;
+            pause_audio(paused as i32);
+        }
+        if v_end && a_end && buffered() <= 0. && !paused {
+            if loop_b.is_some() {
+                pos = loop_b.unwrap();
+                base = pos;
+                start = Instant::now();
+            } else {
+                break;
+            }
+        }
+        if started && !paused {
+            pos = base + start.elapsed().as_secs_f64();
+        }
+        wait = if paused && (!step || v_end) {
+            -1
+        } else if !started || (!v_end && pending.is_none()) || (!a_end && buffered() < cache / 2.) {
+            0
+        } else {
+            let cap = if v_end { 80 } else { 30 };
+            pending
+                .map_or(cap, |p| {
+                    ((p - pos
+                        - if stage.ready() {
+                            pace.lead()
+                        } else if timed {
+                            upload_lead
+                        } else {
+                            0.
+                        })
+                        * 1000.)
+                        .round() as i32
+                })
+                .clamp(1, cap)
+        };
+    }
+    eprintln!("timed_frames={paced_count} late_frames={late_count} over_1ms={over_one} max_early_ms={:.4} max_delay_ms={:.4}",ahead*1000.,peak_present*1000.);
+    eprintln!("frames={frames} audio_blocks={audio_blocks} duration={total:.3} rust_audio={rust_audio} rust_mjpeg={jpeg_frames} rust_qtrle={qtrle_frames} rust_container={rust_container} rust_bitmap={bitmap_frames} rust_h264={avc_frames} rust_av1={av1_frames} rust_vp9={vp9_frames} nvdec={nv_frames} nvdec_vram={direct_nv} d3d11_h264={d3d_frames} vulkan_h264={vk_frames} underruns={underruns} max_late_ms={:.2} decode_ms={:.2} draw_ms={:.2} upload_ms={:.2} wait_over_ms={:.2} first_ms={:.2} clock_ms={:.2} present_late_ms={:.2} peak_frame={worst_picture} over_33ms={late_presentations} staged={staged_count} stage_peak_ms={:.2}",peak_late*1000.,worst_decode*1000.,worst_draw*1000.,worst_upload*1000.,worst_event*1000.,first_picture.unwrap_or_default()*1000.,clock_start.unwrap_or_default()*1000.,peak_present*1000.,stage_peak*1000.);
+    Ok(())
+}
+fn main() {
+    let Some(file) = std::env::args_os().nth(1) else {
+        return;
+    };
+    let result = unsafe { play(Path::new(&file)) };
+    if let Err(e) = result {
+        eprintln!("{e}");
+        unsafe { alert(string(e).as_ptr()) }
+    }
+    unsafe { finish() }
+    if result.is_err() {
+        std::process::exit(1)
+    }
+}
+#[test]
+fn bounds() {
+    assert_eq!(clamp(-1., 3.), 0.);
+    assert_eq!(clamp(9., 3.), 3.);
+    assert_eq!(stamp(3723.), "01:02:03")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod controls_test;

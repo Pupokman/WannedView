@@ -1,0 +1,44 @@
+Wanned View Media 7.0.0. GPL-3.0-only. See ../LICENSE.txt.
+SDL 2.32.10 https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
+libass 0.17.5 https://github.com/libass/libass (ISC)
+MSYS2 dependencies https://repo.msys2.org/mingw/mingw64/
+Symphonia 0.5.5 https://github.com/pdeljanov/Symphonia (MPL-2.0, unmodified)
+zune-jpeg 0.5.17 and zune-core 0.5.5 https://github.com/etemesi254/zune-image
+Symphonia audio codecs include PCM, ADPCM, MPEG audio, AAC, ALAC, FLAC and Vorbis.
+The Windows loader opens libass only for external subtitle tracks.
+player/qtrle.rs, December 2026, LGPL-2.1-or-later.
+Based on FFmpeg libavcodec/qtrle.c (C) 2004 The FFmpeg project. See licenses/FFmpeg.txt.
+player/yuv.rs (December 2026) is an LGPL-2.1-or-later Rust port of the limited-range
+YUV420P to RGBA path in FFmpeg 8.0.1 libswscale/yuv2rgb.c and x86/yuv_2_rgb.asm.
+Copyright (C) 2001-2007 Michael Niedermayer and (C) 2009-2010 Konstantin Shishkov.
+See licenses/FFmpeg.txt.
+
+FFmpeg is not linked or dynamically loaded by this player.
+Local MIT derivatives of rust_h264 0.6.1 and gpu-video 0.5.0.
+See licenses/rust_h264.txt, licenses/gpu-video.txt and player/codec in the source distribution.
+Vulkan API via ash. Windows API bindings via windows 0.62.2.
+The optional Microsoft H.264 decoder is supplied by Windows.
+
+WebM / MKV playback
+rav1d 1.1.0 (BSD-2-Clause), modified Rust AV1 decoder, December 2026.
+Wanned View adds SSE2 intrinsics in Rust for subpixel prediction, compound
+prediction and CDEF. It modifies entropy decoding and inverse transforms,
+reduces scratch space and omits the upstream assembler backends.
+oxideav-vp9 0.0.16 and oxideav-core 0.1.44 (MIT).
+opus-decoder 0.1.1 by Tadeusz Wojcik and contributors (Apache-2.0 option).
+Modified CELT transform and removed diagnostic traces, December 2026.
+RustFFT 6.4.1 (MIT option). See licenses/Web-codecs.txt.
+NVIDIA CUDA and NVDEC are driver APIs and are not redistributed.
+
+Version 7.0 includes local Rust changes to rav1d worker scheduling,
+motion compensation, entropy decoding and loop restoration.
+
+Preview 20 added CUDA/D3D11 texture transfer, an HEVC Annex B adapter,
+Matroska and MP4 track selection, subtitle conversion and Opus surround
+downmix. The local opus-decoder fork corrects self-delimited framing.
+
+Preview 21 modifies AV1 loop filtering, probability updates, viewport scaling,
+frame scheduling, D3D11 texture reuse and audio buffer handling.
+
+Version 7.0 adds AV1 position context tables, word-sized range decoder
+refills, pipelined scaling and timed output metrics.

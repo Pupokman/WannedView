@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="300" viewBox="0 0 1440 300">
+<defs>
+ <linearGradient id="mist" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#111419"/><stop offset=".55" stop-color="#152636"/><stop offset="1" stop-color="#205865"/></linearGradient>
+ <linearGradient id="far" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#284557"/><stop offset="1" stop-color="#112736"/></linearGradient>
+ <linearGradient id="near" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#152838"/><stop offset="1" stop-color="#0c121d"/></linearGradient>
+ <linearGradient id="snow"><stop stop-color="#1e5162"/><stop offset=".48" stop-color="#48d9cf" stop-opacity=".1"/><stop offset="1" stop-color="#46a6ac"/></linearGradient>
+</defs>
+<path fill="url(#mist)" d="M0 0H1440V300H0Z"/>
+<g fill="#a7dfea" opacity=".55"><circle cx="154" cy="33" r="1"/><circle cx="183" cy="66" r="1.6"/><circle cx="362" cy="91" r="1"/><circle cx="491" cy="125" r="1.3"/><circle cx="1002" cy="78" r="1.4"/><circle cx="1289" cy="40" r="1.6"/><circle cx="1340" cy="71" r="1"/></g>
+<path fill="url(#far)" d="M0 130L71 93 142 122 244 59 316 119 339 109 449 165 503 156 604 192 686 167 728 176 800 150 879 181 1009 122 1036 126 1150 42 1206 96 1238 80 1333 149 1440 105V300H0Z"/>
+<path fill="#437080" opacity=".62" d="M142 122L244 59 215 104 195 101 164 122ZM244 59L316 119 288 108 260 83 265 96ZM1036 126L1150 42 1098 111 1104 88 1071 117 1078 103ZM1150 42L1206 96 1177 81 1178 90Z"/>
+<path fill="#173342" d="M0 117L101 139 162 117 231 159 286 155 380 188 439 181 618 217 676 213 745 235 926 166 975 170 1070 125 1157 162 1259 108 1345 142 1440 100V300H0Z"/>
+<path fill="url(#near)" stroke="url(#snow)" stroke-width="1.5" d="M-4 75L72 121 101 116 122 134 159 142 225 191 280 183 345 208 397 211 514 244 691 274 783 249 840 250 1005 193 1050 195 1092 185 1143 192 1218 150 1240 151 1318 94 1357 109 1444 60V304H-4Z"/>
+<path fill="#0c131d" d="M0 173L112 206 188 205 343 251 420 255 662 300H0ZM1440 148L1353 193 1309 192 1206 234 1148 236 1039 274 893 300H1440Z"/>
+</svg>
