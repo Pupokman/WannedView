@@ -1,4 +1,45 @@
 use super::ffi::*;
+mod controls;
+mod ten;
+pub(crate) use controls::{
+    begin_preview, event, over_controls, preview_wait, scrubbing, update_preview,
+};
+thread_local! {
+ static SCREEN:std::cell::RefCell<Option<ten::Screen>>=const{std::cell::RefCell::new(None)};
+}
+pub(super) fn ten_active() -> bool {
+    SCREEN.with(|cell| cell.borrow().is_some())
+}
+// Establish the decode format before choosing the window type. SDL's normal
+// renderer would allocate an 8-bit swapchain, even for a P010 source.
+pub(super) unsafe fn request_ten(t: Ptr) -> bool {
+    let Some(Native::Video(v)) = t.cast::<Stream>().as_mut().and_then(|s| s.native.as_mut()) else {
+        return false;
+    };
+    matches!(v.web_kind(), 8 | 9 | 12)
+        && std::env::var_os("WV_DISABLE_WEB_VULKAN").is_none()
+        && v.try_vulkan()
+        && v.vkweb.as_ref().is_some_and(|s| s.ten())
+        && std::env::var_os("WV_8BIT_OUTPUT").is_none()
+}
+unsafe fn restore_sdl() -> bool {
+    SCREEN.with(|s| s.borrow_mut().take());
+    let title = std::ffi::CStr::from_ptr(SDL_GetWindowTitle(WINDOW)).to_owned();
+    let (mut w, mut h) = (0, 0);
+    SDL_GetWindowSize(WINDOW, &mut w, &mut h);
+    let full = SDL_GetWindowFlags(WINDOW) & SDL_WINDOW_FULLSCREEN != 0;
+    SDL_DestroyWindow(WINDOW);
+    WINDOW = null_mut();
+    if init_player(title.as_ptr(), 1) == 0 {
+        return false;
+    }
+    if full {
+        fullscreen()
+    } else if w > 0 && h > 0 {
+        SDL_SetWindowSize(WINDOW, w, h)
+    }
+    true
+}
 
 #[cfg(windows)]
 use super::subtitle_loader::{
@@ -32,7 +73,7 @@ pub(super) fn local_open(path: &std::path::Path) -> Option<(Ptr, Ptr)> {
     open_choices(path).map(|(v, a, _)| (v, a))
 }
 pub(super) fn open_choices(path: &std::path::Path) -> Option<(Ptr, Ptr, native::Selection)> {
-    let (v, a, choices) = native::open_tracks(path)?;
+    let (v, a, choices) = native::open_mode(path, true)?;
     let wrap = |track| {
         Box::into_raw(Box::new(Stream {
             native: Some(track),
@@ -46,12 +87,22 @@ pub(super) fn open_choices(path: &std::path::Path) -> Option<(Ptr, Ptr, native::
     ))
 }
 pub(super) unsafe fn select_acceleration(t: Ptr) {
-    if SOFTWARE_OUTPUT {
-        return;
-    }
     let Some(Native::Video(v)) = t.cast::<Stream>().as_mut().and_then(|s| s.native.as_mut()) else {
         return;
     };
+    if SOFTWARE_OUTPUT {
+        // Presentation can fall back to SDL even if Vulkan Video succeeded.
+        // HEVC also supports NVDEC download without an SDL D3D11 texture.
+        #[cfg(windows)]
+        if v.vkweb.is_none() && v.web_kind() == 12 {
+            v.try_nvdec(|_, _| None);
+        }
+        return;
+    }
+    v.allow_pitched();
+    if v.vkweb.is_some() {
+        return;
+    }
     #[cfg(windows)]
     if v.try_nvdec(|w, h| {
         let r = nv_textures::open(w, h);
@@ -62,8 +113,15 @@ pub(super) unsafe fn select_acceleration(t: Ptr) {
     }) {
         return;
     }
-    // H.264 can stay on the renderer's device when D3D11 video
-    // processing is available. Vulkan currently downloads the frame.
+    // Prefer the same AVC backend on Windows and Linux. Keep the native
+    // Windows path available for comparison and unsupported Vulkan devices.
+    let native_first = std::env::var_os("WV_D3D11_FIRST").is_some();
+    if !v.avc() {
+        return;
+    }
+    if !native_first && v.try_vulkan() {
+        return;
+    }
     #[cfg(windows)]
     if v.avc() {
         let raw = SDL_RenderGetD3D11Device(RENDERER);
@@ -75,7 +133,9 @@ pub(super) unsafe fn select_acceleration(t: Ptr) {
             }
         }
     }
-    v.try_vulkan();
+    if native_first {
+        v.try_vulkan();
+    }
 }
 #[cfg(all(windows, test))]
 pub(super) unsafe fn accelerate(t: Ptr) {
@@ -91,6 +151,28 @@ pub(super) unsafe fn accelerate(t: Ptr) {
         }
     }
 }
+pub(super) unsafe fn using_vulkan(t: Ptr) -> bool {
+    matches!(t.cast::<Stream>().as_ref().and_then(|s|s.native.as_ref()),Some(Native::Video(v)) if v.vk.is_some()||v.vkweb.is_some())
+}
+pub(super) unsafe fn extend_index(
+    video: Ptr,
+    audio: Ptr,
+    tracks: &mut native::Selection,
+    active: usize,
+) -> Option<bool> {
+    let Some(Native::Video(v)) = video.cast::<Stream>().as_mut()?.native.as_mut() else {
+        return None;
+    };
+    let a = match audio
+        .cast::<Stream>()
+        .as_mut()
+        .and_then(|s| s.native.as_mut())
+    {
+        Some(Native::Audio(a)) => Some(a),
+        _ => None,
+    };
+    tracks.extend(v, a, active)
+}
 pub(super) unsafe fn prime_video(t: Ptr) {
     if let Some(Native::Video(v)) = t.cast::<Stream>().as_mut().and_then(|s| s.native.as_mut()) {
         v.prime_video();
@@ -101,6 +183,9 @@ pub(super) unsafe fn hevc(t: Ptr) -> bool {
 }
 pub(super) unsafe fn timed_video(t: Ptr) -> bool {
     matches!(t.cast::<Stream>().as_ref().and_then(|s|s.native.as_ref()),Some(Native::Video(v)) if v.avc()||v.web_kind()!=0)
+}
+pub(super) unsafe fn codec_name(t: Ptr) -> Option<&'static str> {
+    t.cast::<Stream>().as_ref()?.native.as_ref()?.name()
 }
 pub(super) unsafe fn local_sound(t: Ptr) -> Option<(i32, u8)> {
     match &t.cast::<Stream>().as_ref()?.native {
@@ -121,14 +206,15 @@ pub(super) unsafe fn switch_audio(
     if *current == to || to >= tracks.audio.len() {
         return false;
     }
-    let Some(next) = tracks.audio[to].take() else {
+    let Some(mut next) = tracks.audio[to].take() else {
         return false;
     };
     pause_audio(1);
     clear_audio();
-    if (old.channels, old.rate()) != (next.channels, next.rate())
-        && sound_open(next.rate(), next.channels) == 0
-    {
+    if next.surround() {
+        next.set_output(speaker_count());
+    }
+    if (old.channels, old.rate()) != (next.channels, next.rate()) && !open_audio_track(&mut next) {
         tracks.audio[to] = Some(next);
         let _ = sound_open(old.rate(), old.channels);
         return false;
@@ -190,9 +276,11 @@ pub(super) unsafe fn decode(t: Ptr, p: &mut f64) -> i32 {
 pub(super) unsafe fn seek_to(t: Ptr, pos: f64) -> i32 {
     if let Some(n) = t.cast::<Stream>().as_mut().and_then(|s| s.native.as_mut()) {
         if matches!(n, Native::Video(_)) {
-            DISPLAY_PLANE = null_mut()
+            DISPLAY_PLANE = null_mut();
+            n.seek_playback(pos)
+        } else {
+            n.seek(pos)
         }
-        n.seek(pos);
         1
     } else {
         0
@@ -369,7 +457,7 @@ pub(super) unsafe fn subtitle(name: *const c_char) {
     SUB = ass_read_memory(LIB, bytes.as_mut_ptr().cast(), bytes.len() - 1, null_mut());
 }
 pub(super) unsafe fn init_player(name: *const c_char, video: i32) -> i32 {
-    if !RENDERER.is_null() {
+    if !RENDERER.is_null() || ten_active() {
         return 1;
     }
     SDL_SetMainReady();
@@ -389,15 +477,47 @@ pub(super) unsafe fn init_player(name: *const c_char, video: i32) -> i32 {
         center,
         if video != 0 { 960 } else { 560 },
         if video != 0 { 540 } else { 204 },
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI,
+        (if video == 2 {
+            SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN
+        } else {
+            0
+        }) | SDL_WINDOW_RESIZABLE
+            | SDL_WINDOW_ALLOW_HIGHDPI
+            | if cfg!(test) && std::env::var_os("WV_HIDDEN").is_some() {
+                SDL_WINDOW_HIDDEN
+            } else {
+                0
+            },
     );
-    if WINDOW.is_null() {
-        return 0;
+    if video == 2 {
+        if !WINDOW.is_null() {
+            match ten::Screen::new(WINDOW) {
+                Ok(screen) => {
+                    SCREEN.with(|s| s.replace(Some(screen)));
+                    if !(cfg!(test) && std::env::var_os("WV_HIDDEN").is_some()) {
+                        SDL_ShowWindow(WINDOW);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("RGB10A2 unavailable ({e:?}), using SDL");
+                    SDL_DestroyWindow(WINDOW);
+                    WINDOW = null_mut();
+                }
+            }
+        }
+        if !ten_active() {
+            return init_player(name, 1);
+        }
+    } else {
+        if WINDOW.is_null() {
+            return 0;
+        }
+        RENDERER = SDL_CreateRenderer(WINDOW, -1, 0);
+        if RENDERER.is_null() {
+            RENDERER = SDL_CreateRenderer(WINDOW, -1, SDL_RENDERER_SOFTWARE)
+        }
     }
-    RENDERER = SDL_CreateRenderer(WINDOW, -1, 0);
-    if RENDERER.is_null() {
-        RENDERER = SDL_CreateRenderer(WINDOW, -1, SDL_RENDERER_SOFTWARE)
-    }
+    SDL_SetWindowMinimumSize(WINDOW, 300, 112);
     // SDL copies the pixels when setting the window icon or creating a texture.
     let mut pixels = include_bytes!("mark.rgba").to_vec();
     let icon = SDL_CreateRGBSurfaceWithFormatFrom(
@@ -419,9 +539,56 @@ pub(super) unsafe fn init_player(name: *const c_char, video: i32) -> i32 {
     SOFTWARE_OUTPUT = !RENDERER.is_null()
         && SDL_GetRendererInfo(RENDERER, &mut info) == 0
         && info.flags & SDL_RENDERER_SOFTWARE != 0;
-    (!RENDERER.is_null()) as i32
+    (!RENDERER.is_null() || ten_active()) as i32
+}
+pub(super) unsafe fn speaker_count() -> u8 {
+    #[cfg(windows)]
+    SDL_SetHint(
+        c"SDL_AUDIODRIVER".as_ptr(),
+        c"wasapi,directsound,winmm".as_ptr(),
+    );
+    if SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) < 0 {
+        return 2;
+    }
+    let mut spec: SDL_AudioSpec = zeroed();
+    let physical = if SDL_GetDefaultAudioInfo(null_mut(), &mut spec, 0) == 0 {
+        spec.channels
+    } else {
+        2
+    };
+    let requested = std::env::var("WV_SPEAKERS")
+        .ok()
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(physical);
+    match requested {
+        6 | 8 => requested,
+        _ => 2,
+    }
+}
+unsafe fn open_audio_track(a: &mut native::Audio) -> bool {
+    if sound_open(a.rate(), a.channels) != 0 {
+        return true;
+    }
+    if a.channels > 2 {
+        a.set_output(2);
+        return sound_open(a.rate(), a.channels) != 0;
+    }
+    false
+}
+pub(super) unsafe fn open_track_audio(t: Ptr) -> bool {
+    let Some(Native::Audio(a)) = t.cast::<Stream>().as_mut().and_then(|s| s.native.as_mut()) else {
+        return false;
+    };
+    if a.surround() {
+        a.set_output(speaker_count());
+    }
+    open_audio_track(a)
 }
 pub(super) unsafe fn sound_open(rate: i32, channels: u8) -> i32 {
+    sound_format(rate, channels, super::music::Format::Int16)
+}
+pub(super) unsafe fn sound_format(rate: i32, channels: u8, format: super::music::Format) -> i32 {
+    use super::music::Format;
     #[cfg(windows)]
     SDL_SetHint(
         c"SDL_AUDIODRIVER".as_ptr(),
@@ -436,10 +603,14 @@ pub(super) unsafe fn sound_open(rate: i32, channels: u8) -> i32 {
     }
     let mut spec: SDL_AudioSpec = zeroed();
     spec.freq = rate;
-    spec.format = AUDIO_S16SYS as u16;
+    spec.format = match format {
+        Format::Int16 => AUDIO_S16SYS,
+        Format::Int32 => AUDIO_S32SYS,
+        Format::Float => AUDIO_F32SYS,
+    } as u16;
     spec.channels = channels;
     spec.samples = 1024;
-    RATE = rate as f64 * 2. * channels as f64;
+    RATE = rate as f64 * (if format == Format::Int16 { 2. } else { 4. }) * channels as f64;
     DEVICE = SDL_OpenAudioDevice(null(), 0, &spec, null_mut(), 0);
     (DEVICE != 0) as i32
 }
@@ -460,7 +631,7 @@ pub(super) unsafe fn buffered() -> f64 {
         SDL_GetQueuedAudioSize(DEVICE) as f64 / RATE
     }
 }
-pub(super) unsafe fn pcm(p: *const i16, n: i32) -> i32 {
+pub(super) unsafe fn pcm(p: *const u8, n: i32) -> i32 {
     (SDL_QueueAudio(DEVICE, p.cast(), n as u32) == 0) as i32
 }
 pub(super) unsafe fn enqueue(t: Ptr, volume: i32) -> i32 {
@@ -524,7 +695,7 @@ unsafe fn put_yuv(w: i32, h: i32, y: &[u8], u: &[u8], v: &[u8]) -> bool {
             w / 2,
         ) == 0
 }
-unsafe fn scaled_upload(w: i32, h: i32, y: &[u8], u: &[u8], v: &[u8]) -> Option<bool> {
+unsafe fn reduced_view(w: i32, h: i32) -> Option<(i32, i32)> {
     let (mut rw, mut rh) = (0, 0);
     if SDL_GetRendererOutputSize(RENDERER, &mut rw, &mut rh) != 0 {
         return None;
@@ -536,6 +707,41 @@ unsafe fn scaled_upload(w: i32, h: i32, y: &[u8], u: &[u8], v: &[u8]) -> Option<
     if dw < 4 || dh < 4 || dw % 2 != 0 || dh % 2 != 0 || dw >= w || dh >= h {
         return None;
     }
+    Some((dw, dh))
+}
+unsafe fn scaled_nv(w: i32, h: i32, data: &[u8], ten: bool) -> Option<bool> {
+    let (dw, dh) = reduced_view(w, h)?;
+    let (x, z, dx, dz) = (w as usize, h as usize, dw as usize, dh as usize);
+    let len = x * z * if ten { 2 } else { 1 };
+    if data.len() != len + len / 2 {
+        return None;
+    }
+    let (y, uv) = data.split_at(len);
+    SCALED.with(|q| {
+        let mut s = q.borrow_mut();
+        let [l, a, b] = &mut *s;
+        let (cx, cz, cw, ch) = (x / 2, z / 2, dx / 2, dz / 2);
+        if ten {
+            Some(put_yuv(
+                dw,
+                dh,
+                l.component::<2>(y, 1, x, z, dx, dz)?,
+                a.component::<4>(uv, 1, cx, cz, cw, ch)?,
+                b.component::<4>(uv, 3, cx, cz, cw, ch)?,
+            ))
+        } else {
+            Some(put_yuv(
+                dw,
+                dh,
+                l.plane(y, x, z, dx, dz)?,
+                a.component::<2>(uv, 0, cx, cz, cw, ch)?,
+                b.component::<2>(uv, 1, cx, cz, cw, ch)?,
+            ))
+        }
+    })
+}
+unsafe fn scaled_upload(w: i32, h: i32, y: &[u8], u: &[u8], v: &[u8]) -> Option<bool> {
+    let (dw, dh) = reduced_view(w, h)?;
     SCALED.with(|q| {
         let mut s = q.borrow_mut();
         let [l, a, b] = &mut *s;
@@ -556,6 +762,26 @@ unsafe fn upload_pixels(w: i32, h: i32, pixels: Pixels<'_>) -> i32 {
                 return 5;
             }
             return if put_yuv(w, h, y, u, v) { 5 } else { 0 };
+        }
+        Pixels::Pitched([(y, py), (u, pu), (v, pv)]) => {
+            // Validated 8-bit I420, including independent plane pitches. SDL
+            // consumes the three independent strides during this call.
+            return if texture(w, h, SDL_PIXELFORMAT_IYUV)
+                && SDL_UpdateYUVTexture(
+                    TEXTURE,
+                    null(),
+                    y.as_ptr(),
+                    py as i32,
+                    u.as_ptr(),
+                    pu as i32,
+                    v.as_ptr(),
+                    pv as i32,
+                ) == 0
+            {
+                5
+            } else {
+                0
+            };
         }
         Pixels::Rle(data, b) => (
             data,
@@ -594,6 +820,63 @@ pub(super) unsafe fn upload(t: Ptr) -> i32 {
     if let Some(Native::Video(v)) = &mut s.native {
         ASPECT = v.aspect;
         DISPLAY_PLANE = null_mut();
+        if ten_active() {
+            if let Some(stream) = v.vkweb.as_ref().filter(|s| s.ten()) {
+                if let Some(frame) = stream.frame() {
+                    let ok = SCREEN.with(|s| {
+                        s.borrow_mut()
+                            .as_mut()
+                            .unwrap()
+                            .upload(frame, v.w, v.h, stream.color())
+                            .is_ok()
+                    });
+                    if ok {
+                        return match v.web_kind() {
+                            8 => 13,
+                            9 => 14,
+                            _ => 15,
+                        };
+                    }
+                }
+            }
+            if !restore_sdl() {
+                return 0;
+            }
+        }
+        if let Some(data) = v.vkweb.as_ref().and_then(|s| s.frame()) {
+            let (w, h) = (v.w, v.h);
+            let kind = match v.web_kind() {
+                8 => 13,
+                9 => 14,
+                _ => 15,
+            };
+            let ten = v.vkweb.as_ref().unwrap().ten();
+            if SOFTWARE_OUTPUT && scaled_nv(w, h, data, ten) == Some(true) {
+                return kind;
+            }
+            let packed;
+            let data = if ten {
+                packed = data.chunks_exact(2).map(|p| p[1]).collect::<Vec<_>>();
+                &packed[..]
+            } else {
+                data
+            };
+            let (y, uv) = data.split_at((w * h) as usize);
+            if texture(w, h, SDL_PIXELFORMAT_NV12)
+                && SDL_UpdateNVTexture(TEXTURE, null(), y.as_ptr(), w, uv.as_ptr(), w) == 0
+            {
+                return kind;
+            }
+            let (mut u, mut v) = (
+                Vec::with_capacity(uv.len() / 2),
+                Vec::with_capacity(uv.len() / 2),
+            );
+            for pair in uv.chunks_exact(2) {
+                u.push(pair[0]);
+                v.push(pair[1]);
+            }
+            return if put_yuv(w, h, y, &u, &v) { kind } else { 0 };
+        }
         #[cfg(windows)]
         if let Some(data) = v.nv_frame() {
             if let [slot] = data {
@@ -604,6 +887,9 @@ pub(super) unsafe fn upload(t: Ptr) -> i32 {
                 return 11;
             }
             let (w, h) = (v.w, v.h);
+            if SOFTWARE_OUTPUT && scaled_nv(w, h, data, false) == Some(true) {
+                return 10;
+            }
             if texture(w, h, SDL_PIXELFORMAT_NV12)
                 && SDL_UpdateNVTexture(
                     TEXTURE,
@@ -628,7 +914,7 @@ pub(super) unsafe fn upload(t: Ptr) -> i32 {
         }
         if let Some(vk) = &mut v.vk {
             let (w, h) = (v.w, v.h);
-            if let Some(frame) = vk.current.take() {
+            if let Some(frame) = vk.current.as_ref() {
                 let data = frame.frame.as_ptr();
                 if texture(w, h, SDL_PIXELFORMAT_NV12)
                     && SDL_UpdateNVTexture(
@@ -671,6 +957,9 @@ pub(super) unsafe fn upload(t: Ptr) -> i32 {
             };
         }
         let code = upload_pixels(v.w, v.h, v.pixels());
+        if code != 0 && v.extra_codec() {
+            return 16;
+        }
         if code == 5 && v.web_kind() != 0 {
             return v.web_kind();
         }
@@ -679,6 +968,10 @@ pub(super) unsafe fn upload(t: Ptr) -> i32 {
     0
 }
 unsafe fn rect(x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8) {
+    if ten_active() {
+        SCREEN.with(|s| s.borrow_mut().as_mut().unwrap().rect(x, y, w, h, r, g, b));
+        return;
+    }
     SDL_SetRenderDrawColor(RENDERER, r, g, b, 255);
     SDL_RenderFillRect(RENDERER, &SDL_Rect { x, y, w, h });
 }
@@ -698,6 +991,17 @@ unsafe fn captions(pos: f64, w: i32, h: i32) {
         (pos * 1000.) as i64 - i64::from(SUB_DELAY),
         &mut changed,
     );
+    if ten_active() {
+        SCREEN.with(|s| {
+            let mut borrow = s.borrow_mut();
+            let screen = borrow.as_mut().unwrap();
+            while let Some(i) = img.as_ref() {
+                screen.glyph(i.dst_x, i.dst_y, i.w, i.h, i.stride, i.bitmap, i.color);
+                img = i.next;
+            }
+        });
+        return;
+    }
     if changed == 0
         && OVERLAY.with(|textures| {
             let textures = textures.borrow();
@@ -803,7 +1107,27 @@ impl Stage {
         else {
             return;
         };
-        if v.web_kind() == 0 || v.w as i64 * v.h as i64 > 9_000_000 {
+        if ten_active() {
+            if let Some(stream) = v.vkweb.as_ref().filter(|s| s.ten()) {
+                if let Some(data) = stream.frame() {
+                    if SCREEN.with(|s| {
+                        s.borrow_mut()
+                            .as_mut()
+                            .unwrap()
+                            .stage(data, stream.color())
+                            .is_ok()
+                    }) {
+                        self.kind = Some(match v.web_kind() {
+                            8 => 13,
+                            9 => 14,
+                            _ => 15,
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        if (v.web_kind() == 0 && v.vk.is_none()) || v.w as i64 * v.h as i64 > 9_000_000 {
             return;
         }
         self.swap();
@@ -825,7 +1149,13 @@ impl Stage {
     }
     pub(super) unsafe fn activate(&mut self) -> Option<i32> {
         let kind = self.kind.take()?;
-        self.swap();
+        if ten_active() {
+            SCREEN
+                .with(|s| s.borrow_mut().as_mut().unwrap().activate())
+                .ok()?;
+        } else {
+            self.swap();
+        }
         Some(kind)
     }
     pub(super) unsafe fn present(&self) {
@@ -849,6 +1179,24 @@ pub(super) unsafe fn draw(
     controls: i32,
     volume: i32,
 ) -> bool {
+    if ten_active() {
+        let draw = || -> Result<(), ash::vk::Result> {
+            let Some((w, h)) = SCREEN.with(|s| s.borrow_mut().as_mut().unwrap().begin())? else {
+                return Ok(());
+            };
+            captions(pos, w, h);
+            if controls != 0 {
+                controls::draw(pos, total, paused, volume, w, h);
+            }
+            SCREEN.with(|s| s.borrow_mut().as_mut().unwrap().present(ASPECT))
+        };
+        if draw().is_ok() {
+            return true;
+        }
+        if !restore_sdl() || upload(_video) == 0 {
+            return false;
+        }
+    }
     if !render(_video, pos, total, paused, controls, volume) {
         return false;
     }
@@ -936,10 +1284,10 @@ unsafe fn render(
         rect(0, 0, w, h, 17, 20, 25);
     }
     if !picture && !MUSIC_MARK.is_null() && h > 60 {
-        let size = (h - 60).min(w).min(96);
+        let size = (h - 80).max(1).min(w).min(96);
         let dst = SDL_Rect {
             x: (w - size) / 2,
-            y: (h - 44 - size) / 2,
+            y: (h - 64 - size) / 2,
             w: size,
             h: size,
         };
@@ -947,29 +1295,7 @@ unsafe fn render(
     }
     captions(pos, w, h);
     if controls != 0 || !picture {
-        rect(0, h - 44, w, 44, 29, 34, 41);
-        if paused != 0 {
-            for j in 0..14 {
-                rect(17 + j, h - 32 + j * 2 / 3, 1, 20 - j * 4 / 3, 81, 226, 207)
-            }
-        } else {
-            for x in [17, 25] {
-                rect(x, h - 31, 4, 18, 81, 226, 207)
-            }
-        }
-        if w > 160 {
-            rect(48, h - 24, w - 132, 4, 75, 85, 101);
-            if total > 0. {
-                let elapsed = ((w - 132) as f64 * (pos / total).clamp(0., 1.)) as i32;
-                rect(48, h - 24, elapsed, 4, 81, 226, 207);
-                rect(45 + elapsed, h - 27, 6, 10, 224, 250, 247);
-                rect(43 + elapsed, h - 25, 10, 6, 224, 250, 247);
-            }
-            for i in 0..10 {
-                let v = if i * 10 < volume { 220 } else { 70 };
-                rect(w - 67 + 5 * i, h - 17 - i, 3, 6 + i, 70, v, v)
-            }
-        }
+        controls::draw(pos, total, paused, volume, w, h);
     }
     true
 }
@@ -980,6 +1306,13 @@ pub(super) unsafe fn alert(s: *const c_char) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, c"Wanned View".as_ptr(), s, WINDOW);
 }
 pub(super) unsafe fn fullscreen() {
+    // SDL2 remembers a client-relative point across the window move. Keep
+    // the desktop point instead, including negative monitor coordinates.
+    let focused = SDL_GetMouseFocus() == WINDOW;
+    let (mut x, mut y) = (0, 0);
+    if focused {
+        SDL_GetGlobalMouseState(&mut x, &mut y);
+    }
     SDL_SetWindowFullscreen(
         WINDOW,
         if SDL_GetWindowFlags(WINDOW) & SDL_WINDOW_FULLSCREEN != 0 {
@@ -988,60 +1321,18 @@ pub(super) unsafe fn fullscreen() {
             SDL_WINDOW_FULLSCREEN_DESKTOP
         },
     );
-}
-pub(super) unsafe fn event(timeout: i32, fraction: &mut f64) -> i32 {
-    let mut e: SDL_Event = zeroed();
-    if SDL_WaitEventTimeout(&mut e, timeout) == 0 {
-        return 0;
+    if focused {
+        let (mut a, mut b) = (0, 0);
+        SDL_GetGlobalMouseState(&mut a, &mut b);
+        if (a, b) != (x, y) {
+            SDL_WarpMouseGlobal(x, y);
+        }
     }
-    let key = match e.type_ {
-        SDL_QUIT => 'q',
-        SDL_WINDOWEVENT => match e.window.event as u32 {
-            SDL_WINDOWEVENT_EXPOSED | SDL_WINDOWEVENT_SIZE_CHANGED => 'r',
-            _ => return 0,
-        },
-        SDL_MOUSEMOTION => 'u',
-        SDL_MOUSEWHEEL => {
-            if e.wheel.y > 0 {
-                '+'
-            } else {
-                '-'
-            }
-        }
-        SDL_MOUSEBUTTONDOWN => {
-            let (mut w, mut h) = (0, 0);
-            SDL_GetWindowSize(WINDOW, &mut w, &mut h);
-            let b = e.button;
-            if b.button == 3 {
-                'p'
-            } else if b.clicks == 2 {
-                'f'
-            } else if b.y >= h - 44 && w > 160 && b.x >= 48 {
-                if b.x >= w - 80 {
-                    *fraction = (b.x - w + 67) as f64 / 50.;
-                    'v'
-                } else {
-                    *fraction = (b.x - 48) as f64 / (w - 132) as f64;
-                    's'
-                }
-            } else {
-                ' '
-            }
-        }
-        SDL_KEYDOWN => match e.key.keysym.sym as u32 {
-            SDLK_LEFT => '<',
-            SDLK_RIGHT => '>',
-            SDLK_UP => '+',
-            SDLK_DOWN => '-',
-            SDLK_ESCAPE => 'q',
-            SDLK_RETURN => 'f',
-            v => return v as i32,
-        },
-        _ => return 0,
-    };
-    key as i32
+    controls::reset_pointer();
 }
 pub(super) unsafe fn finish() {
+    controls::release();
+    SCREEN.with(|s| s.borrow_mut().take());
     #[cfg(windows)]
     {
         direct::finish();

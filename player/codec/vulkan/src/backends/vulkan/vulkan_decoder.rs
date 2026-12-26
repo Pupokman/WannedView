@@ -8,11 +8,12 @@ use rustc_hash::FxHashMap;
 use session_resources::VideoSessionResources;
 
 use crate::{
+    ParserErrorH264, RawFrameData, ReferenceManagementError, VideoBackendError,
     backends::vulkan::{
-        codec::h264::parameters::SeqParameterSetExt,
-        vulkan_device::{queues::SubmitSync, DecodingDevice},
-        wrappers::*,
         VulkanCommonError,
+        codec::h264::parameters::SeqParameterSetExt,
+        vulkan_device::{DecodingDevice, queues::SubmitSync},
+        wrappers::*,
     },
     decoders::VideoDecoderError,
     device::{ColorRange, ColorSpace},
@@ -22,13 +23,14 @@ use crate::{
         decoder_instructions::DecoderInstruction,
         reference_manager::{DecodeInformation, ReferenceId},
     },
-    ParserErrorH264, RawFrameData, ReferenceManagementError, VideoBackendError,
 };
 
 pub mod decoders_h264;
 mod session_resources;
 
 pub struct VulkanDecoder<'a> {
+    inline_copy: bool,
+    output_from: u64,
     video_session_resources: Option<VideoSessionResources<'a>>,
     pub(crate) tracker: DecoderTracker,
     reference_id_to_dpb_slot_index: FxHashMap<ReferenceId, usize>,
@@ -77,6 +79,8 @@ impl VulkanDecoder<'_> {
 
         Ok(Self {
             decoding_device,
+            inline_copy: false,
+            output_from: 0,
             video_session_resources: None,
             tracker,
             reference_id_to_dpb_slot_index: Default::default(),
@@ -461,7 +465,27 @@ impl<'a> VulkanDecoder<'a> {
                 )
         };
 
-        self.decoding_device.h264_decode_queues.submit(
+        // Transfer-capable video queues can finish both planes in this
+        // command buffer. Keep the inter-queue path for decode-only families.
+        let preroll = decode_information.pts.is_some_and(|ts| ts < self.output_from);
+        let readback = if self.inline_copy && !preroll {
+            let extent = vk::Extent3D {
+                width: cropped_extent.width,
+                height: cropped_extent.height,
+                depth: 1,
+            };
+            Some(Self::record_readback(
+                &self.decoding_device,
+                &mut cmd_buffer,
+                &target_image,
+                extent,
+                target_layer as u32,
+                true,
+            )?)
+        } else {
+            None
+        };
+        let submitted = self.decoding_device.h264_decode_queues.submit(
             cmd_buffer.end()?,
             &mut self.tracker.semaphore_tracker,
             SubmitSync::WaitOnPrevious {
@@ -492,6 +516,8 @@ impl<'a> VulkanDecoder<'a> {
         };
 
         Ok(DecodeSubmission {
+            preroll_done: preroll.then_some(submitted),
+            readback: readback.map(|buffer| (buffer, submitted)),
             decode_result: DecodeResult {
                 frame: DecodeSubmissionImageInfo {
                     image: target_image,
@@ -780,18 +806,26 @@ impl<'a> VulkanDecoder<'a> {
         Ok(pic_reference_slots)
     }
 
-    fn copy_image_to_buffer(
-        &mut self,
+    fn record_readback(
+        device: &DecodingDevice,
+        cmd_buffer: &mut OpenCommandBuffer,
         image: &Image,
         dimensions: vk::Extent3D,
         layer: u32,
-    ) -> Result<(Buffer, SemaphoreWaitValue), VulkanDecoderError> {
-        let mut cmd_buffer = self.tracker.command_buffer_pools.transfer.begin_buffer()?;
-
+        inline: bool,
+    ) -> Result<Buffer, VulkanDecoderError> {
+        let (src_stage, src_access) = if inline {
+            (
+                vk::PipelineStageFlags2::VIDEO_DECODE_KHR,
+                vk::AccessFlags2::VIDEO_DECODE_WRITE_KHR,
+            )
+        } else {
+            (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE)
+        };
         image.transition_layout_single_layer(
-            &mut cmd_buffer,
-            vk::PipelineStageFlags2::NONE..vk::PipelineStageFlags2::COPY,
-            vk::AccessFlags2::NONE..vk::AccessFlags2::TRANSFER_READ,
+            cmd_buffer,
+            src_stage..vk::PipelineStageFlags2::COPY,
+            src_access..vk::AccessFlags2::TRANSFER_READ,
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             layer,
         )?;
@@ -799,7 +833,7 @@ impl<'a> VulkanDecoder<'a> {
         let y_plane_size = dimensions.width as u64 * dimensions.height as u64;
 
         let dst_buffer = Buffer::new_transfer(
-            self.decoding_device.allocator.clone(),
+            device.allocator.clone(),
             y_plane_size * 3 / 2,
             TransferDirection::GpuToMem,
         )?;
@@ -840,31 +874,45 @@ impl<'a> VulkanDecoder<'a> {
         ];
 
         unsafe {
-            self.decoding_device
-                .vulkan_device
-                .device
-                .cmd_copy_image_to_buffer(
-                    cmd_buffer.buffer(),
-                    **image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    *dst_buffer,
-                    &copy_info,
-                );
-            self.decoding_device
-                .vulkan_device
-                .device
-                .cmd_pipeline_barrier(
-                    cmd_buffer.buffer(),
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
-                    &[],
-                    &[],
-                );
+            device.vulkan_device.device.cmd_copy_image_to_buffer(
+                cmd_buffer.buffer(),
+                **image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                *dst_buffer,
+                &copy_info,
+            );
+            device.vulkan_device.device.cmd_pipeline_barrier(
+                cmd_buffer.buffer(),
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                &[],
+                &[],
+            );
         };
+
+        Ok(dst_buffer)
+    }
+
+    fn copy_image_to_buffer(
+        &mut self,
+        image: &Image,
+        dimensions: vk::Extent3D,
+        layer: u32,
+    ) -> Result<(Buffer, SemaphoreWaitValue), VulkanDecoderError> {
+        let mut cmd_buffer = self.tracker.command_buffer_pools.transfer.begin_buffer()?;
+
+        let dst_buffer = Self::record_readback(
+            &self.decoding_device,
+            &mut cmd_buffer,
+            image,
+            dimensions,
+            layer,
+            false,
+        )?;
 
         let wait_value = self.decoding_device.queues.transfer.submit(
             cmd_buffer.end()?,
@@ -1000,6 +1048,8 @@ impl Drop for InFlightDecodeResources {
 }
 
 pub(crate) struct DecodeSubmission<'borrow, 'decoder> {
+    preroll_done: Option<SemaphoreWaitValue>,
+    readback: Option<(Buffer, SemaphoreWaitValue)>,
     pub(crate) decode_result: DecodeResult<DecodeSubmissionImageInfo>,
     pub(crate) decoder: &'borrow mut VulkanDecoder<'decoder>,
     pub(crate) result_query: Option<ResultQuery<vk::QueryResultStatusKHR>>,
@@ -1010,7 +1060,10 @@ impl DecodeSubmission<'_, '_> {
     pub(crate) fn download_to_buffer(
         self,
     ) -> Result<(DownloadFrameSubmission<Buffer>, SemaphoreWaitValue), VulkanDecoderError> {
-        let (buffer, wait_value) = self.decoder.output_to_buffer(&self.decode_result)?;
+        let (buffer, wait_value) = match self.readback {
+            Some(done) => done,
+            None => self.decoder.output_to_buffer(&self.decode_result)?,
+        };
 
         Ok((
             DownloadFrameSubmission {

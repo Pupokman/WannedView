@@ -108,12 +108,9 @@ impl KissFft {
     }
 }
 
-/// Compute forward DFT on flat interleaved complex buffers.
-///
-/// Params: `input`/`output` are `[re0, im0, re1, im1, ...]` and `n` is the
-/// number of complex samples.
-/// Returns: nothing; writes the forward transform to `output`.
-pub(crate) fn flat_fft_forward(input: &[f32], output: &mut [f32], n: usize) {
+/// Fold the MDCT rotations into FFT input and output. For each
+/// complex result, write its real pair to opposite ends of the window.
+pub(crate) fn mdct_fft(input: &[f32], t: &[f32], output: &mut [f32], n: usize) {
     use rustfft::{FftPlanner, num_complex::Complex};
     use std::cell::RefCell;
     // The forward transform is unscaled. Keep the plans and work buffers
@@ -128,13 +125,15 @@ pub(crate) fn flat_fft_forward(input: &[f32], output: &mut [f32], n: usize) {
         let fft = planner.plan_fft_forward(n);
         samples.resize(n, Complex::default());
         scratch.resize(fft.get_inplace_scratch_len(), Complex::default());
-        for (p, z) in input.chunks_exact(2).zip(samples.iter_mut()) {
-            *z = Complex::new(p[0], p[1]);
+        for (i, z) in samples.iter_mut().enumerate() {
+            let a = input[2 * i];
+            let b = input[2 * n - 1 - 2 * i];
+            *z = Complex::new(a * t[i] - b * t[n + i], b * t[i] + a * t[n + i]);
         }
         fft.process_with_scratch(samples, scratch);
-        for (p, z) in output.chunks_exact_mut(2).zip(samples.iter()) {
-            p[0] = z.re;
-            p[1] = z.im;
+        for (i, z) in samples.iter().enumerate() {
+            output[2 * i] = z.im * t[i] + z.re * t[n + i];
+            output[2 * n - 1 - 2 * i] = z.im * t[n + i] - z.re * t[i];
         }
     });
 }

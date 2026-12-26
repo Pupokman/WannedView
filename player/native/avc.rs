@@ -63,12 +63,7 @@ pub(super) struct Avc {
 }
 impl Avc {
     pub(super) fn new(config: Vec<u8>, w: i32, h: i32) -> Option<Self> {
-        if !(2..=4096).contains(&w)
-            || !(2..=2304).contains(&h)
-            || w % 2 != 0
-            || h % 2 != 0
-            || config.len() > 65535
-        {
+        if !cinema_size(w as u32, h as u32) || config.len() > 65535 {
             return None;
         }
         let mut s = Self {
@@ -109,8 +104,9 @@ impl Avc {
             || s.bit_depth_luma_minus8 != 0
             || s.bit_depth_chroma_minus8 != 0
             || !s.frame_mbs_only_flag
-            || s.pic_width_in_mbs_minus1 >= 256
-            || s.pic_height_in_map_units_minus1 >= 144
+            || s.pic_width_in_mbs_minus1 >= 512
+            || s.pic_height_in_map_units_minus1 >= 512
+            || (s.pic_width_in_mbs_minus1 + 1) * (s.pic_height_in_map_units_minus1 + 1) > 512 * 270
             || s.width() as usize != self.width
             || s.height() as usize != self.height
             || s.max_num_ref_frames > 16
@@ -140,7 +136,7 @@ impl Avc {
         at(f, e.offset, buf)?;
         let mut slices = 0;
         let mut disposable = false;
-        visit_nals(buf, self.length, e.key, |n| {
+        visit_nals(buf, self.length, e.key, &self.config, |n| {
             if matches!(n[0] & 31, 1 | 5) {
                 slices += 1;
                 disposable = n[0] & 127 == 1;
@@ -223,6 +219,7 @@ pub(super) fn visit_nals(
     data: &[u8],
     length: usize,
     key: bool,
+    config: &[u8],
     mut visit: impl FnMut(&[u8]),
 ) -> Option<()> {
     if !(1..=4).contains(&length) {
@@ -253,6 +250,33 @@ pub(super) fn visit_nals(
                     return None;
                 }
                 slices = true;
+            }
+            // Some encoders repeat avcC parameter sets in every IDR.
+            // A real configuration change still requires a fresh session.
+            kind @ (7 | 8) => {
+                let mut rest = config.get(6..)?;
+                let len = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?) as usize;
+                if kind == 8 {
+                    rest = rest.get(2 + len..)?.strip_prefix(&[1])?;
+                }
+                let len = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?) as usize;
+                if rest.get(2..2 + len)? != nal {
+                    if kind != 7 || nal.len() > 65535 {
+                        return None;
+                    }
+                    // Some remuxes change only VUI frame timing in avcC.
+                    // The container PTS determines playback timing.
+                    let old = parse_avcc(&rest[..len + 2], 2);
+                    let new = parse_avcc(&p[..length + nal.len()], length);
+                    let mut a = parse_sps(&old.first()?.rbsp).ok()?;
+                    let b = parse_sps(&new.first()?.rbsp).ok()?;
+                    a.num_units_in_tick = b.num_units_in_tick;
+                    a.time_scale = b.time_scale;
+                    a.fixed_frame_rate_flag = b.fixed_frame_rate_flag;
+                    if a != b {
+                        return None;
+                    }
+                }
             }
             6 | 9 | 12 => {}
             _ => return None,

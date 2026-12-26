@@ -1,4 +1,4 @@
-"""Restore only pinned build inputs from the 7.0.0 offline source archive."""
+"""Restore only pinned build inputs from the 8.0.0 offline source archive."""
 import hashlib
 import shutil
 import sys
@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-url = "https://github.com/Pupokman/WannedView/releases/download/v7.0.0/WannedView-7.0.0-Source.zip"
+url = "https://github.com/Pupokman/WannedView/releases/download/v8.0.0/WannedView-8.0.0-Source.zip"
 
 
 def restore(archive):
@@ -31,7 +31,7 @@ def restore(archive):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open('xb') as f:
                     f.write(data)
-    print("Verified build inputs for Wanned View 7.0.0")
+    print("Verified build inputs for Wanned View 8.0.0")
 
 
 if __name__ == '__main__':
@@ -44,4 +44,4 @@ if __name__ == '__main__':
                 shutil.copyfileobj(response, archive)
             restore(archive)
     else:
-        sys.exit("Usage: python Build/restore.py [WannedView-7.0.0-Source.zip]")
+        sys.exit("Usage: python Build/restore.py [WannedView-8.0.0-Source.zip]")

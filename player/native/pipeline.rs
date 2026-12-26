@@ -63,7 +63,8 @@ impl Pipeline {
         // bounded lead for large frames, using the memory freed by the
         // compact reference tables. Initial presentation is still immediate.
         let budget = if area >= 7_000_000 { 48 } else { 12 };
-        let ahead = (area >= 640 * 360).then_some((budget * 1024 * 1024 / (area * 3 / 2)).min(4));
+        let ahead =
+            (area >= 640 * 360).then_some((budget * 1024 * 1024 / (area * 3 / 2)).clamp(1, 4));
         Some(Self {
             core: Some(core),
             worker: None,

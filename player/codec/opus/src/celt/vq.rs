@@ -83,11 +83,7 @@ fn exp_rotation(x: &mut [f32], dir: i32, stride: usize, k: i32, spread: i32) {
 /// Normalize decoded integer pulses into unit-energy vector.
 ///
 /// Params: signed pulses, output vector and synthesis gain.
-/// Returns: sum of squared pulses.
-fn normalise_residual(iy: &[i32], x: &mut [f32], gain: f32) -> u32 {
-    let ryy = iy
-        .iter()
-        .fold(0u32, |acc, &v| acc.wrapping_add((v * v) as u32));
+fn normalise_residual(iy: &[i32], x: &mut [f32], gain: f32, ryy: u32) {
     let scale = if ryy == 0 {
         0.0
     } else {
@@ -96,7 +92,6 @@ fn normalise_residual(iy: &[i32], x: &mut [f32], gain: f32) -> u32 {
     for (dst, &src) in x.iter_mut().zip(iy.iter()) {
         *dst = src as f32 * scale;
     }
-    ryy
 }
 
 /// Build collapse mask for transient anti-collapse handling.
@@ -135,8 +130,16 @@ pub(crate) fn alg_unquant(
     dec: &mut EcDec<'_>,
     gain: f32,
 ) -> PvqDecodeInfo {
-    let decoded = cwrs::decode_pulses(dec, x.len(), k as usize);
-    normalise_residual(&decoded.pulses, x, gain);
+    let mut local = [0i32; 176];
+    let mut extra;
+    let pulses = if x.len() <= local.len() {
+        &mut local[..x.len()]
+    } else {
+        extra = vec![0; x.len()];
+        &mut extra[..]
+    };
+    let (energy, nc, index) = cwrs::read_into(dec, pulses, k as usize);
+    normalise_residual(pulses, x, gain, energy);
     if trace_packet && band == 6 && x.len() >= 4 {
         debug_trace!(
             "band6 pre_rot:  {:.6} {:.6} {:.6} {:.6}",
@@ -157,9 +160,9 @@ pub(crate) fn alg_unquant(
         );
     }
     PvqDecodeInfo {
-        collapse_mask: extract_collapse_mask(&decoded.pulses, x.len(), b.max(1)),
-        nc: decoded.nc,
-        index: decoded.index,
+        collapse_mask: extract_collapse_mask(pulses, x.len(), b.max(1)),
+        nc,
+        index,
     }
 }
 

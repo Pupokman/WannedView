@@ -17,7 +17,7 @@ use crate::{
     device::VideoDeviceDescriptor,
 };
 
-const REQUIRED_EXTENSIONS: &[&CStr] = &[vk::KHR_VIDEO_QUEUE_NAME, vk::KHR_VIDEO_MAINTENANCE1_NAME];
+const REQUIRED_EXTENSIONS: &[&CStr] = &[vk::KHR_VIDEO_QUEUE_NAME];
 
 const DECODE_EXTENSIONS: &[&CStr] = &[vk::KHR_VIDEO_DECODE_QUEUE_NAME];
 const DECODE_CODEC_EXTENSIONS: &[&CStr] = &[vk::KHR_VIDEO_DECODE_H264_NAME];
@@ -129,40 +129,22 @@ impl<'a> VulkanAdapter<'a> {
         let transfer_queue_idx = queues
             .iter()
             .enumerate()
-            .find(|(_, q)| {
-                q.queue_family_properties
-                    .queue_flags
-                    .contains(vk::QueueFlags::TRANSFER)
-                    && !q
-                        .queue_family_properties
-                        .queue_flags
-                        .intersects(vk::QueueFlags::GRAPHICS)
+            .filter(|(_, q)| {
+                let props = q.queue_family_properties;
+                props.queue_flags.contains(vk::QueueFlags::TRANSFER)
+                    && props.min_image_transfer_granularity
+                        == vk::Extent3D {
+                            width: 1,
+                            height: 1,
+                            depth: 1,
+                        }
             })
+            .min_by_key(|(_, q)| q.queue_family_properties.queue_flags.as_raw().count_ones())
             .map(|(i, _)| i)?;
-
-        let compute_queue_idx = queues
-            .iter()
-            .enumerate()
-            .find(|(_, q)| {
-                q.queue_family_properties
-                    .queue_flags
-                    .contains(vk::QueueFlags::COMPUTE)
-                    && !q
-                        .queue_family_properties
-                        .queue_flags
-                        .intersects(vk::QueueFlags::GRAPHICS)
-            })
-            .map(|(i, _)| i)?;
-
-        let graphics_transfer_compute_queue_idx = queues
-            .iter()
-            .enumerate()
-            .find(|(_, q)| {
-                q.queue_family_properties.queue_flags.contains(
-                    vk::QueueFlags::GRAPHICS | vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE,
-                )
-            })
-            .map(|(i, _)| i)?;
+        // The player only submits video decode and transfer commands. Avoid
+        // requiring dedicated graphics/compute families on integrated GPUs.
+        let compute_queue_idx = transfer_queue_idx;
+        let graphics_transfer_compute_queue_idx = transfer_queue_idx;
 
         let decode_queue_idx = match supports_any_decoding {
             true => find_video_queue_idx(
@@ -231,16 +213,26 @@ impl<'a> VulkanAdapter<'a> {
             instance: vulkan_instance,
             physical_device: device,
             queue_indices: QueueIndices {
+                inline_copy: decode_queue_idx.is_some_and(|idx| {
+                    let p = queues[idx].queue_family_properties;
+                    p.queue_flags.contains(vk::QueueFlags::TRANSFER)
+                        && p.min_image_transfer_granularity
+                            == vk::Extent3D {
+                                width: 1,
+                                height: 1,
+                                depth: 1,
+                            }
+                }),
                 transfer: QueueIndex {
                     family_index: transfer_queue_idx,
-                    queue_count: queue_counts[transfer_queue_idx] as usize,
+                    queue_count: 1,
                     video_properties: video_properties[transfer_queue_idx],
                     query_result_status_properties: query_result_status_properties
                         [transfer_queue_idx],
                 },
                 compute: QueueIndex {
                     family_index: compute_queue_idx,
-                    queue_count: queue_counts[compute_queue_idx] as usize,
+                    queue_count: 1,
                     video_properties: video_properties[compute_queue_idx],
                     query_result_status_properties: query_result_status_properties
                         [compute_queue_idx],

@@ -40,9 +40,9 @@ fn decode_from(
         [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half]
             .into_iter()
             .find(|&s| {
-                decoder
-                    .scaled_dimensions(s)
-                    .is_some_and(|(a, b)| a >= x as usize || b >= y as usize)
+                decoder.scaled_dimensions(s).is_some_and(|(a, b)| {
+                    a >= x as usize || b >= y as usize
+                })
             })
     });
     let (u, v) = scale

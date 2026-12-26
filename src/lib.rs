@@ -2,6 +2,8 @@ mod direct_jpeg;
 mod legacy_images;
 mod quick;
 pub use quick::{disk_epoch, quick_view, remove_views};
+mod scan_png;
+mod scan_bmp;
 mod stream;
 #[cfg(windows)]
 mod wic;
@@ -249,6 +251,14 @@ fn native(data: &[u8], e: &str) -> Res<Pic> {
         .ok()
         .or_else(|| F::from_extension(&e))
         .ok_or("Неизвестный формат")?;
+    if fmt == F::Png && data.len()<=16<<20 {
+        if let Some(mut r)=scan_png::Rows::new(data) {
+            return stream::picture(r.w,r.h,r.channels,&mut r,false,(0,0),&||false);
+        }
+    }
+    if fmt == F::Bmp {
+        if let Ok(pic)=scan_bmp::decode(&mut Cursor::new(data),data.len() as u64,&||false){return Ok(pic)}
+    }
     if fmt == F::Jpeg {
         if let Ok(p) = direct_jpeg::decode(data, None) {
             return Ok(p);

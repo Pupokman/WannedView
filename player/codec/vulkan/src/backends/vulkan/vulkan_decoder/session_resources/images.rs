@@ -68,6 +68,10 @@ impl<'a> DecodingImages<'a> {
             decoding_device.h264_decode_queues.family_index as u32,
         ];
 
+        // An exclusive image suffices when decode and copy share a queue.
+        // Vulkan requires distinct family indices in concurrent mode.
+        let sharing = (queue_indices[0] != queue_indices[1]).then_some(&queue_indices[..]);
+
         let dpb = DecodedPicturesBuffer::new(
             decoding_device,
             command_buffer,
@@ -78,11 +82,7 @@ impl<'a> DecodingImages<'a> {
             dpb_format,
             max_coded_extent,
             max_dpb_slots,
-            if dst_format.is_some() {
-                None
-            } else {
-                Some(&queue_indices)
-            },
+            if dst_format.is_some() { None } else { sharing },
             vk::ImageLayout::VIDEO_DECODE_DPB_KHR,
         )?;
 
@@ -102,7 +102,7 @@ impl<'a> DecodingImages<'a> {
                     false,
                     &profile.profile_info.profile_info,
                     1,
-                    Some(&queue_indices),
+                    sharing,
                     vk::ImageLayout::VIDEO_DECODE_DST_KHR,
                 )
             })

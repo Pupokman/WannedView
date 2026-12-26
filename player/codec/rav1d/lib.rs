@@ -80,6 +80,7 @@ pub mod src {
     mod mem;
     mod msac;
     mod obu;
+    pub use obu::HardwareHeaders;
     mod pal;
     mod picture;
     mod qm;

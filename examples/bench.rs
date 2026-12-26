@@ -34,5 +34,9 @@ fn main() {
         p.buf.width(),
         p.buf.height()
     );
+    if let Some(path) = std::env::var_os("WV_RGBA") {
+        use std::io::Write;
+        std::fs::File::create_new(path).unwrap().write_all(p.buf.as_raw()).unwrap();
+    }
     std::hint::black_box(p);
 }

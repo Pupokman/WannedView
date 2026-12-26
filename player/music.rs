@@ -1,6 +1,5 @@
 use std::{fs::File, path::Path};
 use symphonia::core::{
-    audio::SampleBuffer,
     codecs::{Decoder, DecoderOptions},
     formats::{FormatReader, SeekMode, SeekTo},
     io::MediaSourceStream,
@@ -21,7 +20,28 @@ fn ogg_end(path: &Path) -> Option<u64> {
     }
     Some(u64::from_le_bytes(end.get(6..14)?.try_into().ok()?))
 }
-pub struct Music {
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Format {
+    Int16,
+    Int32,
+    Float,
+}
+pub(crate) fn gain_wide(raw: &mut [u8], vol: i32) {
+    if vol == 0 {
+        raw.fill(0);
+        return;
+    }
+    if vol == 100 && cfg!(target_endian = "little") {
+        return;
+    }
+    for b in raw.chunks_exact_mut(4) {
+        let value = i32::from_le_bytes(b[..].try_into().unwrap());
+        let adjusted = (value as i64 * vol as i64 / 100) as i32;
+        b.copy_from_slice(&adjusted.to_ne_bytes());
+    }
+}
+struct Stream {
+    wide: Option<Vec<u8>>,
     reader: Box<dyn FormatReader>,
     decoder: Option<Box<dyn Decoder>>,
     opus: Option<Box<opus_decoder::OpusDecoder>>,
@@ -31,15 +51,15 @@ pub struct Music {
     opus_delay: usize,
     opus_left: usize,
     id: u32,
-    buf: Option<SampleBuffer<i16>>,
+    buf: crate::pcm16::Interleaved,
     channels: usize,
     ready: bool,
     skip: usize,
     pub rate: u32,
     pub length: f64,
 }
-impl Music {
-    pub fn open(path: &Path) -> Option<Self> {
+impl Stream {
+    pub fn open(path: &Path, high: bool) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         if !matches!(
             ext.as_str(),
@@ -151,7 +171,12 @@ impl Music {
         } else {
             length
         };
+        let wide = (high
+            && p.codec == symphonia::core::codecs::CODEC_TYPE_FLAC
+            && p.bits_per_sample.is_some_and(|bits| bits > 16))
+        .then(Vec::new);
         let mut music = Self {
+            wide,
             reader,
             decoder,
             opus,
@@ -159,7 +184,7 @@ impl Music {
             opus_range: 0..0,
             opus_pcm: vec![0; 5760 * channels],
             id,
-            buf: None,
+            buf: Default::default(),
             channels,
             ready: false,
             skip: opus_delay,
@@ -246,36 +271,54 @@ impl Music {
                 .decode(&packet)
                 .map_err(|_| ())?;
             if self.channels == 0 {
-                self.channels = samples.spec().channels.count();
+                self.channels = if samples.spec().channels.count() == 6
+                    && matches!(samples, symphonia::core::audio::AudioBufferRef::F32(_))
+                {
+                    2
+                } else {
+                    samples.spec().channels.count()
+                };
                 self.rate = samples.spec().rate;
                 if !(1..=2).contains(&self.channels) || !(8000..=192000).contains(&self.rate) {
                     return Err(());
                 }
             }
-            if samples.spec().channels.count() != self.channels || samples.spec().rate != self.rate
+            if samples.spec().channels.count() != self.channels
+                && !(self.channels == 2
+                    && samples.spec().channels.count() == 6
+                    && matches!(samples, symphonia::core::audio::AudioBufferRef::F32(_)))
+                || samples.spec().rate != self.rate
             {
                 return Err(());
             }
-            if self
-                .buf
-                .as_ref()
-                .is_none_or(|b| b.capacity() < samples.capacity() * self.channels)
-            {
-                self.buf = Some(SampleBuffer::new(
-                    samples.capacity() as u64,
-                    *samples.spec(),
-                ));
-            }
-            let buf = self.buf.as_mut().unwrap();
-            buf.copy_interleaved_ref(samples);
-            if buf.samples().len() / self.channels <= self.skip {
-                self.skip -= buf.samples().len() / self.channels;
+            if samples.frames() <= self.skip {
+                self.skip -= samples.frames();
                 continue;
+            }
+            if let Some(raw) = self.wide.as_mut() {
+                use symphonia::core::audio::{AudioBufferRef, Signal};
+                let AudioBufferRef::S32(b) = samples else {
+                    return Err(());
+                };
+                raw.resize(b.frames() * self.channels * 4, 0);
+                if self.channels == 2 {
+                    for ((l, r), p) in b.chan(0).iter().zip(b.chan(1)).zip(raw.chunks_exact_mut(8))
+                    {
+                        p[..4].copy_from_slice(&l.to_le_bytes());
+                        p[4..].copy_from_slice(&r.to_le_bytes());
+                    }
+                } else {
+                    for (x, p) in b.chan(0).iter().zip(raw.chunks_exact_mut(4)) {
+                        p.copy_from_slice(&x.to_le_bytes());
+                    }
+                }
+            } else {
+                self.buf.convert(samples);
             }
             return Ok(true);
         }
     }
-    fn block(&mut self, volume: i32) -> Result<Option<&[i16]>, ()> {
+    fn block(&mut self) -> Result<Option<&mut [i16]>, ()> {
         if !self.ready && !self.fill()? {
             return Ok(None);
         }
@@ -290,22 +333,126 @@ impl Music {
             }
             b
         } else {
-            &mut self.buf.as_mut().ok_or(())?.samples_mut()[skip..]
+            &mut self.buf.current().ok_or(())?[skip..]
         };
-        if volume == 0 {
-            block.fill(0)
-        } else if volume != 100 {
-            for v in block.iter_mut() {
-                *v = (*v as i32 * volume / 100) as i16
+        Ok(Some(block))
+    }
+}
+enum Source {
+    Indexed(Box<crate::native::lossless::FileAudio>),
+    Wave(crate::wave::Wave),
+    Stream(Stream),
+}
+pub struct Music {
+    source: Source,
+    pub format: Format,
+    channels: usize,
+    pub rate: u32,
+    pub length: f64,
+}
+impl Music {
+    pub fn open(path: &Path) -> Option<Self> {
+        Self::open_mode(path, true)
+    }
+    pub fn open_mode(path: &Path, high: bool) -> Option<Self> {
+        if let Some(a) = crate::native::lossless::FileAudio::open(path, high) {
+            return Some(Self {
+                format: if a.wide { Format::Int32 } else { Format::Int16 },
+                rate: a.rate,
+                length: a.length,
+                channels: a.channels as usize,
+                source: Source::Indexed(Box::new(a)),
+            });
+        }
+        if path.extension()?.eq_ignore_ascii_case("wav") {
+            if let Some(w) = crate::wave::Wave::open(path) {
+                return Some(Self {
+                    format: if high { w.format() } else { Format::Int16 },
+                    channels: w.channels,
+                    rate: w.rate,
+                    length: w.duration(),
+                    source: Source::Wave(w),
+                });
             }
         }
+        let s = Stream::open(path, high)?;
+        Some(Self {
+            format: if s.wide.is_some() {
+                Format::Int32
+            } else {
+                Format::Int16
+            },
+            channels: s.channels,
+            rate: s.rate,
+            length: s.length,
+            source: Source::Stream(s),
+        })
+    }
+    pub fn seek(&mut self, t: f64) -> bool {
+        match &mut self.source {
+            Source::Indexed(a) => a.seek(t),
+            Source::Stream(s) => s.seek(t),
+            Source::Wave(w) => w.seek(t),
+        }
+    }
+    fn block(&mut self, volume: i32) -> Result<Option<&[i16]>, ()> {
+        let samples = match &mut self.source {
+            Source::Indexed(_) => return Err(()),
+            Source::Wave(w) => w.block()?,
+            Source::Stream(s) => s.block()?,
+        };
+        let Some(block) = samples else {
+            return Ok(None);
+        };
+        crate::pcm16::gain(block, volume);
         Ok(Some(block))
+    }
+    pub fn name(&self) -> Option<&'static str> {
+        if let Source::Indexed(a) = &self.source {
+            a.name()
+        } else {
+            None
+        }
+    }
+    pub fn configure(&mut self, ch: u8) {
+        if let Source::Indexed(a) = &mut self.source {
+            a.configure(ch);
+            self.channels = a.channels as usize;
+        }
     }
     pub fn channels(&self) -> u8 {
         self.channels as u8
     }
+    fn output(&mut self, volume: i32) -> Result<Option<&[u8]>, ()> {
+        if matches!(self.source, Source::Indexed(_)) {
+            let Source::Indexed(a) = &mut self.source else {
+                unreachable!()
+            };
+            return a.output(volume);
+        }
+        if self.format == Format::Int16 {
+            return Ok(self.block(volume)?.map(|s| {
+                // An initialized i16 slice has no padding.
+                unsafe { std::slice::from_raw_parts(s.as_ptr().cast(), std::mem::size_of_val(s)) }
+            }));
+        }
+        match &mut self.source {
+            Source::Indexed(_) => unreachable!(),
+            Source::Wave(w) => w.wide_block(volume),
+            Source::Stream(s) => {
+                if !s.ready && !s.fill()? {
+                    return Ok(None);
+                }
+                s.ready = false;
+                let skip = std::mem::take(&mut s.skip) * s.channels * 4;
+                let raw = &mut s.wide.as_mut().ok_or(())?[skip..];
+                gain_wide(raw, volume);
+                Ok(Some(raw))
+            }
+        }
+    }
     pub fn pump(&mut self, volume: i32) -> Result<bool, ()> {
-        let Some(block) = self.block(volume)? else {
+        let Some(block) = self.output(volume)? else {
             return Ok(false);
         };
         let bytes = i32::try_from(std::mem::size_of_val(block)).map_err(|_| ())?;
@@ -351,7 +498,7 @@ mod tests {
 fn opus_audio() {
     let path = std::path::PathBuf::from(std::env::var_os("WV_OGG").unwrap());
     let mut m = Music::open(&path).unwrap();
-    assert!(m.opus.is_some());
+    assert!(matches!(&m.source,Source::Stream(s) if s.opus.is_some()));
     let mut pcm = vec![];
     while let Some(buf) = m.block(100).unwrap() {
         pcm.extend_from_slice(buf);
@@ -360,4 +507,36 @@ fn opus_audio() {
     assert!(pcm.iter().any(|v| *v != 0));
     assert!(m.seek(m.length / 2.));
     assert!(m.block(100).unwrap().is_some());
+}
+
+#[test]
+#[ignore = "Decode WV_INPUT to stereo/mono S16, optional WV_PCM output"]
+fn measure_pcm() {
+    use std::io::Write;
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let mut sink =
+        std::env::var_os("WV_PCM").map(|p| std::io::BufWriter::new(File::create_new(p).unwrap()));
+    let volume = std::env::var("WV_GAIN").map_or(100, |v| v.parse().unwrap());
+    let t = std::time::Instant::now();
+    let mut music = Music::open_mode(&path, std::env::var_os("WV_WIDE").is_some()).unwrap();
+    let stride = if music.format == Format::Int16 { 2 } else { 4 };
+    eprintln!("format={:?}", music.format);
+    if let Ok(t) = std::env::var("WV_AT") {
+        assert!(music.seek(t.parse().unwrap()))
+    }
+    let mut count = 0;
+    while let Some(bytes) = music.output(volume).unwrap() {
+        if let Some(w) = sink.as_mut() {
+            w.write_all(bytes).unwrap();
+        }
+        count += std::hint::black_box(bytes).len() / stride;
+    }
+    assert!(count > 0);
+    eprintln!(
+        "samples={} channels={} rate={} ms={:.3}",
+        count,
+        music.channels(),
+        music.rate,
+        t.elapsed().as_secs_f64() * 1000.
+    );
 }

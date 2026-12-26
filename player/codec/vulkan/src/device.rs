@@ -81,6 +81,12 @@ pub struct DecoderParameters {
     ///
     /// **Defaults to 3**
     pub max_in_flight_submissions: u32,
+
+    /// Vulkan bytes output only. For indexed playback where the demuxer
+    /// already knows the exact presentation timestamp of every access unit.
+    pub indexed_output: bool,
+    /// For indexed Vulkan byte output, decode earlier PTS into the DPB only.
+    pub output_from: u64,
 }
 
 impl Default for DecoderParameters {
@@ -90,6 +96,8 @@ impl Default for DecoderParameters {
             bytestream_format: Default::default(),
             usage_flags: Default::default(),
             max_in_flight_submissions: 3,
+            indexed_output: false,
+            output_from: 0,
         }
     }
 }

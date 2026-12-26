@@ -3,16 +3,16 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 Name "Wanned View"
-OutFile "WannedView-7.0.0-Setup-x64.exe"
+OutFile "WannedView-8.0.0-Setup-x64.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Wanned View"
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
-VIProductVersion "7.0.0.22"
+VIProductVersion "8.0.0.0"
 VIAddVersionKey "ProductName" "Wanned View"
 VIAddVersionKey "CompanyName" "Wanned"
 VIAddVersionKey "FileDescription" "Wanned View Setup"
-VIAddVersionKey "FileVersion" "7.0.0.22"
+VIAddVersionKey "FileVersion" "8.0.0.0"
 VIAddVersionKey "LegalCopyright" "Wanned • GPL v3"
 !define EXE "WannedView7.exe"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WVStandalone7"
@@ -41,12 +41,29 @@ FunctionEnd
 Section "Wanned View" main
   SectionIn RO
   SetShellVarContext current
+  ; Check running copies before overwriting any part of the bundle.
+  retry:
+  ClearErrors
+  IfFileExists "$INSTDIR\WannedView7.exe" 0 check_player
+  FileOpen $0 "$INSTDIR\WannedView7.exe" a
+  IfErrors busy
+  FileClose $0
+  check_player:
+  IfFileExists "$INSTDIR\Media\wvmedia.dll" 0 ready
+  FileOpen $0 "$INSTDIR\Media\wvmedia.dll" a
+  IfErrors busy
+  FileClose $0
+  Goto ready
+  busy:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Закройте Wanned View и окно плеера, затем повторите попытку." /SD IDCANCEL IDRETRY retry
+  Abort
+  ready:
   SetOutPath "$INSTDIR"
   File /r "bundle\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Wanned View.lnk" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "Wanned View"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "7.0.0.22"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "8.0.0.0"
   WriteRegStr HKCU "${UNKEY}" "Publisher" "Wanned"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
@@ -231,10 +248,6 @@ Section "Wanned View" main
   DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".mts"
   DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".flv"
   DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".flv"
-  DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".3gp"
-  DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".3gp"
-  DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".3g2"
-  DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".3g2"
   DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".ogv"
   DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".ogv"
   DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".hevc"
@@ -265,6 +278,30 @@ Section "Wanned View" main
   DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".mjpeg"
   WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".wav" "WVStandalone7.Image"
   WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".wav" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".qt" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".qt" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".3gp" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".3gp" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".3g2" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".3g2" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".ac3" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".ac3" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".eac3" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".eac3" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".ec3" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".ec3" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".ac4" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".ac4" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".dts" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".dts" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".truehd" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".truehd" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".thd" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".thd" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".wv" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".wv" ""
+  WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".tta" "WVStandalone7.Image"
+  WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".tta" ""
   WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".flac" "WVStandalone7.Image"
   WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".flac" ""
   WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".m4a" "WVStandalone7.Image"
@@ -287,16 +324,8 @@ Section "Wanned View" main
   WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".aif" ""
   WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".alac" "WVStandalone7.Image"
   WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".alac" ""
-  DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".ac3"
-  DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".ac3"
-  DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".eac3"
-  DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".eac3"
-  DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".dts"
-  DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".dts"
   DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".ape"
   DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".ape"
-  DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".wv"
-  DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".wv"
   WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".mka" "WVStandalone7.Image"
   WriteRegStr HKCU "${APPKEY}\SupportedTypes" ".mka" ""
   WriteRegStr HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".caf" "WVStandalone7.Image"
@@ -309,6 +338,7 @@ Section "Wanned View" main
   DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".dff"
   DeleteRegValue HKCU "Software\WVStandalone7\Capabilities\FileAssociations" ".amr"
   DeleteRegValue HKCU "${APPKEY}\SupportedTypes" ".amr"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 Section /o "Ярлык на рабочем столе" desktop
   CreateShortcut "$DESKTOP\Wanned View.lnk" "$INSTDIR\${EXE}"

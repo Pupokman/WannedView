@@ -118,3 +118,91 @@ pub(crate) fn decode_pulses(dec: &mut EcDec<'_>, n: usize, k: usize) -> PulseDec
         index: idx,
     }
 }
+
+// CELT's U is symmetric. Precompute only the narrow strip reached by
+// 32-bit codewords, instead of rebuilding a row and reversing the
+// recurrence for every output pulse of every band.
+const SMALL: usize = 16;
+const LARGE: usize = 256;
+static U: [[u32; LARGE + 1]; SMALL + 1] = {
+    let mut t = [[0u32; LARGE + 1]; SMALL + 1];
+    t[0][0] = 1;
+    let mut n = 1;
+    while n <= SMALL {
+        let mut k = 1;
+        while k <= LARGE {
+            t[n][k] = t[n - 1][k]
+                .wrapping_add(t[n][k - 1])
+                .wrapping_add(t[n - 1][k - 1]);
+            k += 1;
+        }
+        n += 1;
+    }
+    t
+};
+#[inline(always)]
+fn u(n: usize, k: usize) -> u32 {
+    U[n.min(k)][n.max(k)]
+}
+
+fn unpack(y: &mut [i32], mut k: usize, mut idx: u32) -> u32 {
+    let n = y.len();
+    let mut energy = 0u32;
+    for (i, out) in y.iter_mut().enumerate() {
+        if k == 0 {
+            break;
+        }
+        let d = n - i;
+        let boundary = u(d, k + 1);
+        let neg = idx >= boundary;
+        if neg {
+            idx = idx.wrapping_sub(boundary)
+        }
+        let start = k;
+        while u(d, k) > idx {
+            k -= 1
+        }
+        idx -= u(d, k);
+        let val = (start - k) as i32;
+        *out = if neg { -val } else { val };
+        energy += (val * val) as u32;
+    }
+    energy
+}
+
+#[inline]
+pub(crate) fn read_into(dec: &mut EcDec<'_>, y: &mut [i32], k: usize) -> (u32, u32, u32) {
+    let n = y.len();
+    if n < 2 || k == 0 || n.min(k + 1) > SMALL || n.max(k + 1) > LARGE {
+        let r = decode_pulses(dec, n, k);
+        y.copy_from_slice(&r.pulses);
+        return (r.yy, r.nc, r.index);
+    }
+    let nc = u(n, k).wrapping_add(u(n, k + 1));
+    let index = dec.dec_uint(nc.max(2));
+    let energy = unpack(y, k, index);
+    (energy, nc, index)
+}
+
+#[test]
+fn fast_matches_recurrence() {
+    for n in 2..=176 {
+        for k in 1..=128 {
+            if n.min(k + 1) > SMALL {
+                continue;
+            }
+            let (row, nc) = ncwrs_urow(n, k);
+            assert_eq!(nc, u(n, k).wrapping_add(u(n, k + 1)));
+            if nc < 2 {
+                continue;
+            }
+            for i in [0, nc / 3, nc / 2, nc - 1] {
+                let mut y = vec![0; n];
+                let energy = unpack(&mut y, k, i);
+                let (e, slow) = cwrsi(n, k, i, &mut row.clone());
+                assert_eq!(e, energy);
+                assert_eq!(y, slow);
+            }
+        }
+    }
+}

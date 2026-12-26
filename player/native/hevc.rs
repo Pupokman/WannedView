@@ -2,8 +2,8 @@
 // into Annex B for the NVDEC parser. Never pass an unchecked length to a driver.
 #[derive(Clone)]
 pub(super) struct Config {
-    length: usize,
-    prefix: Vec<u8>,
+    pub(super) length: usize,
+    pub(super) prefix: Vec<u8>,
 }
 impl Config {
     pub fn from_hvcc(data: &[u8]) -> Option<Self> {

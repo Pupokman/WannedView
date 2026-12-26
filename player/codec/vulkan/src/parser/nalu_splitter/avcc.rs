@@ -46,6 +46,16 @@ impl AvccSplitter {
             };
         }
 
+        // Complete samples from MP4/MKV can skip the streaming accumulator.
+        // A split length or payload still uses the incremental state machine.
+        if matches!(self.state, State::ReadingLengthPrefix)
+            && self.buffer.is_empty()
+            && self.prefix_byte_length == 4
+            && chunk.len() >= 4
+            && u32::from_be_bytes(chunk[..4].try_into().unwrap()) as usize == chunk.len() - 4
+        {
+            return to_output_nalu(&chunk[4..], chunk_pts).into_iter().collect();
+        }
         self.buffer.put(chunk);
         let mut result = Vec::new();
 

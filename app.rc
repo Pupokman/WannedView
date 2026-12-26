@@ -1,7 +1,7 @@
 1 ICON "app.ico"
 1 VERSIONINFO
-FILEVERSION 7,0,0,22
-PRODUCTVERSION 7,0,0,22
+FILEVERSION 8,0,0,0
+PRODUCTVERSION 8,0,0,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
    VALUE "FileDescription", "Wanned View"
    VALUE "CompanyName", "Wanned"
    VALUE "ProductName", "Wanned View"
-   VALUE "ProductVersion", "7.0.0.22"
-   VALUE "FileVersion", "7.0.0.22"
+   VALUE "ProductVersion", "8.0.0.0"
+   VALUE "FileVersion", "8.0.0.0"
    VALUE "OriginalFilename", "WannedView7.exe"
   END
  END

@@ -6,17 +6,27 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
-#[path = "native/aac.rs"]
-mod aac;
+#[path = "native/ac3.rs"]
+mod ac3;
+#[path = "native/ac4.rs"]
+mod ac4;
 #[path = "native/access.rs"]
 mod access;
 #[path = "native/avc.rs"]
 mod avc;
 #[path = "native/avi.rs"]
 mod avi;
+#[path = "native/extra.rs"]
+mod extra;
 #[cfg(any(test, windows))]
 #[path = "native/frame_pipe.rs"]
 mod frame_pipe;
+#[path = "native/lossless.rs"]
+pub(crate) mod lossless;
+#[path = "native/packed.rs"]
+mod packed;
+#[path = "native/aac.rs"]
+mod packet_audio;
 #[cfg(windows)]
 pub(crate) use frame_pipe::GPU_SLOTS;
 #[cfg(windows)]
@@ -37,8 +47,12 @@ pub(crate) mod nvdec;
 mod opus;
 #[path = "native/pipeline.rs"]
 mod pipeline;
+#[path = "native/preview.rs"]
+pub(crate) mod preview;
 #[path = "native/schedule.rs"]
 mod schedule;
+#[path = "native/vkweb/mod.rs"]
+mod vkweb;
 #[path = "native/vulkan.rs"]
 mod vulkan;
 #[path = "native/web.rs"]
@@ -78,7 +92,28 @@ fn pcm_reuse() {
     write_pcm(&mut dst, &[]);
     assert!(dst.is_empty());
 }
-const MAX_INDEX: usize = 500_000;
+// Table counts protect the indexer independently of the size of the film.
+// Matroska shares one byte budget across all of its tracks.
+const INDEX_BYTES: usize = 384 << 20;
+const MAX_INDEX: usize = (96 << 20) / std::mem::size_of::<Entry>();
+// 8K UHD, DCI and portrait video. Check the area as well as the pitch
+// before constructing a CPU decoder. Vulkan also probes the selected device.
+fn cinema_size(w: u32, h: u32) -> bool {
+    (2..=8192).contains(&w)
+        && (2..=8192).contains(&h)
+        && w % 2 == 0
+        && h % 2 == 0
+        && w * h <= 8192 * 4320
+}
+#[test]
+fn cinema_sizes() {
+    for (w, h) in [(3840, 2160), (7680, 4320), (8192, 4320), (4320, 7680)] {
+        assert!(cinema_size(w, h));
+    }
+    for (w, h) in [(0, 0), (8192, 8192), (7679, 4320), (u32::MAX, 2)] {
+        assert!(!cinema_size(w, h));
+    }
+}
 const MAX_META: usize = 24 * 1024 * 1024;
 const MAX_PACKET: usize = 96 * 1024 * 1024;
 fn at(file: &mut (impl Read + Seek), pos: u64, out: &mut [u8]) -> Option<()> {
@@ -100,21 +135,30 @@ struct Entry {
     size: u32,
     key: bool,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Index {
     entries: Vec<Entry>,
-    // For AVC only, the presentation tick of each compressed sample.
+    // For AVC and HEVC, the presentation tick of each compressed sample.
     composition: Vec<u64>,
+    // MKV TrueHD only. Each word gives the relative packet offset and
+    // length in a bounded group. Other codecs need no extra allocation.
+    truehd_units: Vec<u32>,
     scale: u32,
     end: u64,
 }
 impl Index {
     fn add(&mut self, offset: u64, size: u32, duration: u32, key: bool) -> Option<()> {
-        if self.entries.len() >= MAX_INDEX
-            || size == 0
-            || size as usize > MAX_PACKET
-            || duration == 0
-        {
+        self.add_bounded(offset, size, duration, key, MAX_INDEX)
+    }
+    fn add_bounded(
+        &mut self,
+        offset: u64,
+        size: u32,
+        duration: u32,
+        key: bool,
+        limit: usize,
+    ) -> Option<()> {
+        if self.entries.len() >= limit || size == 0 || size as usize > MAX_PACKET || duration == 0 {
             return None;
         }
         self.entries.push(Entry {
@@ -137,6 +181,7 @@ impl Index {
     }
 }
 enum Format {
+    Extra(extra::Config),
     Web(web::Codec),
     Hevc(Vec<u8>),
     Avc(Vec<u8>),
@@ -151,13 +196,16 @@ struct Spec {
     aspect: f64,
 }
 enum Sound {
+    Dolby(ac3::AudioDecoder),
+    Lossless(lossless::Reader),
     Opus(Box<opus::Opus>),
-    Pcm(bool),
-    Aac(aac::Aac),
+    Pcm(packed::Kind),
+    Packet(packet_audio::DecoderState),
 }
 type AudioSpec = (Index, u8, Sound);
 #[derive(Default)]
 struct Choices {
+    deferred: Vec<(String, Index)>,
     more: Vec<AudioSpec>,
     labels: Vec<String>,
     subtitles: Vec<(String, std::ffi::CString)>,
@@ -181,9 +229,172 @@ impl Choices {
 }
 #[derive(Default)]
 pub(crate) struct Selection {
+    text: Option<PendingText>,
+    pub(crate) total: Option<f64>,
+    pending: Option<PendingIndex>,
     pub(crate) audio: Vec<Option<Audio>>,
     pub(crate) labels: Vec<String>,
     pub(crate) subtitles: Vec<(String, std::ffi::CString)>,
+}
+
+// tx3g samples may be scattered across a multi-gigabyte MP4.
+// Keep their seeks off the playback file and the first-frame path.
+struct PendingText {
+    rx: std::sync::mpsc::Receiver<(String, std::ffi::CString)>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Drop for PendingText {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+impl PendingText {
+    fn start(path: &Path, list: Vec<(String, Index)>) -> Option<Self> {
+        let mut file = File::open(path).ok()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = stop.clone();
+        std::thread::Builder::new()
+            .name("wv-tx3g".into())
+            .spawn(move || {
+                for (lang, idx) in list {
+                    if let Some(text) = mov::timed_text(&mut file, &idx, &cancel) {
+                        if tx.send((lang, text)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { rx, stop })
+    }
+}
+struct PendingIndex {
+    percent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    rx: std::sync::mpsc::Receiver<Option<(Layout, f64)>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Drop for PendingIndex {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+impl PendingIndex {
+    fn start(path: &Path, len: u64) -> Option<Self> {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc,
+        };
+        let mut f = File::open(path).ok()?;
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let percent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let progress = percent.clone();
+        std::thread::Builder::new()
+            .name("wv-matroska".into())
+            .spawn(move || {
+                let done = mkv::scan(&mut f, len, true, |layout, total| {
+                    if stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    if let Some(prefix) = layout {
+                        tx.send(Some((prefix, total))).ok()?;
+                    } else {
+                        progress.store((total * 100.) as usize, Ordering::Relaxed);
+                    }
+                    Some(())
+                });
+                let _ = tx.send(done.map(|s| (s, 0.)));
+            })
+            .ok()?;
+        Some(Self {
+            rx,
+            cancel,
+            percent,
+        })
+    }
+}
+impl Selection {
+    pub(crate) fn poll_text(&mut self, subs: &mut Vec<(String, std::ffi::CString)>) -> bool {
+        let Some(t) = &self.text else { return false };
+        let n = subs.len();
+        loop {
+            match t.rx.try_recv() {
+                Ok(track) => subs.push(track),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => {
+                    self.text = None;
+                    break;
+                }
+            }
+        }
+        n != subs.len()
+    }
+    pub(crate) fn progress(&self) -> usize {
+        self.pending.as_ref().map_or(100, |s| {
+            s.percent.load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+    pub(crate) fn indexing(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(crate) fn extend(
+        &mut self,
+        video: &mut Video,
+        audio: Option<&mut Audio>,
+        active: usize,
+    ) -> Option<bool> {
+        let Some(pending) = &self.pending else {
+            return Some(false);
+        };
+        let mut newest = None;
+        loop {
+            match pending.rx.try_recv() {
+                Ok(Some((layout, seconds))) => {
+                    newest = Some((layout, seconds == 0.));
+                    if seconds == 0. {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                _ => return None,
+            }
+        }
+        let Some((full, complete)) = newest else {
+            return Some(false);
+        };
+        if full.choices.labels != self.labels
+            || full.index.entries.len() < video.index.entries.len()
+            || full.index.scale != video.index.scale
+        {
+            return None;
+        }
+        let mut indices = full.audio.into_iter().chain(full.choices.more);
+        let mut audio = audio;
+        for (i, slot) in self.audio.iter_mut().enumerate() {
+            let (index, ch, _) = indices.next()?;
+            let a = if i == active {
+                audio.take()?
+            } else {
+                slot.as_mut()?
+            };
+            if index.scale != a.index.scale
+                || ch != a.source_channels()
+                || index.entries.len() < a.index.entries.len()
+            {
+                return None;
+            }
+            a.index = index;
+        }
+        video.index = full.index.into();
+        self.subtitles = full.choices.subtitles;
+        if complete {
+            self.pending = None;
+        }
+        Some(true)
+    }
 }
 struct Layout {
     choices: Choices,
@@ -192,6 +403,7 @@ struct Layout {
     audio: Option<(Index, u8, Sound)>,
 }
 enum Decoder {
+    Extra(Box<extra::Video>),
     Web(Box<web::Web>),
     Avc(Box<pipeline::Pipeline>),
     Rle(qtrle::Decoder),
@@ -200,6 +412,7 @@ enum Decoder {
 }
 pub struct Video {
     pub(crate) vk: Option<vulkan::Stream>,
+    pub(crate) vkweb: Option<Box<vkweb::Stream>>,
     #[cfg(windows)]
     pub(crate) gpu: Option<gpu::Gpu>,
     file: File,
@@ -212,6 +425,7 @@ pub struct Video {
     pub aspect: f64,
 }
 pub enum Pixels<'a> {
+    Pitched([(&'a [u8], usize); 3]),
     Yuv(&'a [u8], &'a [u8], &'a [u8]),
     Rle(&'a [u8], usize),
     Jpeg(&'a [u8]),
@@ -234,10 +448,18 @@ pub fn open(path: &Path) -> Option<(Video, Option<Audio>)> {
     open_tracks(path).map(|(v, a, _)| (v, a))
 }
 pub(crate) fn open_tracks(path: &Path) -> Option<(Video, Option<Audio>, Selection)> {
+    open_mode(path, false)
+}
+pub(crate) fn open_mode(
+    path: &Path,
+    progressive: bool,
+) -> Option<(Video, Option<Audio>, Selection)> {
+    let mut pending = None;
+    let mut total = None;
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(
         ext.as_str(),
-        "mov" | "qt" | "avi" | "mp4" | "m4v" | "webm" | "mkv" | "ivf"
+        "mov" | "qt" | "3gp" | "3g2" | "avi" | "mp4" | "m4v" | "webm" | "mkv" | "ivf"
     ) {
         return None;
     }
@@ -251,7 +473,19 @@ pub(crate) fn open_tracks(path: &Path) -> Option<(Video, Option<Audio>, Selectio
     } = if ext == "ivf" {
         ivf::parse(&mut file, len)?
     } else if matches!(ext.as_str(), "webm" | "mkv") {
-        mkv::parse(&mut file, len)?
+        if let Some(worker) = (progressive && len > 32 * 1024 * 1024)
+            .then(|| PendingIndex::start(path, len))
+            .flatten()
+        {
+            let (layout, seconds) = worker.rx.recv().ok()??;
+            if seconds > 0. {
+                pending = Some(worker);
+                total = Some(seconds);
+            }
+            layout
+        } else {
+            mkv::parse(&mut file, len)?
+        }
     } else if ext == "avi" {
         avi::parse(&mut file, len)?
     } else {
@@ -281,6 +515,7 @@ pub(crate) fn open_tracks(path: &Path) -> Option<(Video, Option<Audio>, Selectio
         Format::Web(c) => Decoder::Web(Box::new(web::Web::new(c, w, h)?)),
         Format::Avc(c) => Decoder::Avc(Box::new(pipeline::Pipeline::new(c, w, h)?)),
         Format::Rle(bits) => Decoder::Rle(qtrle::Decoder::new(w, h, bits)?),
+        Format::Extra(c) => Decoder::Extra(extra::Video::new(c, w, h)?),
         Format::Jpeg => Decoder::Jpeg(Vec::new()),
         Format::Bitmap { bytes, flip } => {
             let pitch = (w as usize * bytes + 3) & !3;
@@ -313,9 +548,25 @@ pub(crate) fn open_tracks(path: &Path) -> Option<(Video, Option<Audio>, Selectio
     } else {
         None
     };
+    let mut subs = choices.subtitles;
+    let text = if progressive && !choices.deferred.is_empty() {
+        PendingText::start(path, choices.deferred)
+    } else {
+        for (lang, idx) in choices.deferred {
+            if let Some(text) =
+                mov::timed_text(&mut file, &idx, &std::sync::atomic::AtomicBool::new(false))
+            {
+                subs.push((lang, text))
+            }
+        }
+        None
+    };
     let mut selection = Selection {
+        text,
+        pending,
+        total,
         labels: choices.labels,
-        subtitles: choices.subtitles,
+        subtitles: subs,
         audio: vec![],
     };
     if sound.is_some() {
@@ -338,6 +589,7 @@ pub(crate) fn open_tracks(path: &Path) -> Option<(Video, Option<Audio>, Selectio
     Some((
         Video {
             vk: None,
+            vkweb: None,
             #[cfg(windows)]
             gpu: None,
             file,
@@ -354,6 +606,23 @@ pub(crate) fn open_tracks(path: &Path) -> Option<(Video, Option<Audio>, Selectio
     ))
 }
 impl Track {
+    pub(crate) fn name(&self) -> Option<&'static str> {
+        match self {
+            Track::Video(Video {
+                decoder: Decoder::Extra(d),
+                ..
+            }) => Some(d.name()),
+            Track::Audio(Audio {
+                coding: Sound::Dolby(d),
+                ..
+            }) => Some(d.name()),
+            Track::Audio(Audio {
+                coding: Sound::Lossless(d),
+                ..
+            }) if d.surround() => Some("Dolby TrueHD"),
+            _ => None,
+        }
+    }
     fn index(&self) -> &Index {
         match self {
             Self::Video(v) => &v.index,
@@ -367,30 +636,57 @@ impl Track {
                 ..
             }) => a.delay,
             Self::Audio(Audio {
-                coding: Sound::Aac(a),
+                coding: Sound::Packet(a),
                 ..
             }) => a.delay(),
+            Self::Audio(Audio {
+                coding: Sound::Dolby(a),
+                ..
+            }) => a.delay,
             _ => 0,
         };
         self.index().seconds(self.index().end.saturating_sub(delay))
     }
     pub fn seek(&mut self, t: f64) {
-        let mut i = self.index().near(t);
+        self.seek_from(t, self.index().near(t), 0)
+    }
+    // Match the presentation loop's tolerance exactly, including VFR and
+    // composition timestamps. The generic seek API still exposes every frame.
+    pub(crate) fn seek_playback(&mut self, t: f64) {
+        let idx = self.index();
+        let tick = idx
+            .entries
+            .get(
+                idx.entries
+                    .partition_point(|e| idx.seconds(e.tick) + 0.001 < t),
+            )
+            .map_or(0, |e| e.tick);
+        self.seek_from(t, idx.near(t), tick)
+    }
+    fn seek_from(&mut self, t: f64, mut i: usize, output_from: u64) {
         match self {
             Self::Video(v) => {
                 if matches!(
                     v.decoder,
-                    Decoder::Web(_) | Decoder::Rle(_) | Decoder::Avc(_)
+                    Decoder::Web(_) | Decoder::Extra(_) | Decoder::Rle(_) | Decoder::Avc(_)
                 ) {
                     while i > 0 && !v.index.entries[i].key {
                         i -= 1
                     }
                     match &mut v.decoder {
-                        Decoder::Web(d) => d.reset(),
+                        Decoder::Web(d) => {
+                            d.reset();
+                            if let Some(stream) = &mut v.vkweb {
+                                if attempt(|| stream.seek(i, output_from)).is_none() {
+                                    v.vkweb = None;
+                                }
+                            }
+                        }
                         Decoder::Rle(d) => d.reset(),
+                        Decoder::Extra(d) => d.reset(i),
                         Decoder::Avc(d) => {
                             if let Some(vk) = &mut v.vk {
-                                if attempt(|| vk.seek(i)).is_none() {
+                                if attempt(|| vk.seek(i, output_from)).is_none() {
                                     v.vk = None;
                                 }
                             }
@@ -406,11 +702,19 @@ impl Track {
                 v.next = i;
             }
             Self::Audio(a) => {
+                if let Sound::Lossless(codec) = &mut a.coding {
+                    a.next = codec.seek(&a.index, t);
+                    return;
+                }
+                if let Sound::Dolby(codec) = &mut a.coding {
+                    a.next = codec.seek(&a.index, t);
+                    return;
+                }
                 if let Sound::Opus(codec) = &mut a.coding {
                     a.next = codec.seek(&a.index, t);
                     return;
                 }
-                if let Sound::Aac(codec) = &mut a.coding {
+                if let Sound::Packet(codec) = &mut a.coding {
                     a.next = codec.seek(&a.index, t);
                     return;
                 }
@@ -421,7 +725,7 @@ impl Track {
                 } else {
                     a.next = i;
                     a.skip = frame.saturating_sub(a.index.entries[i].tick) as u32;
-                    if a.skip * 2 * a.channels as u32 == a.index.entries[i].size {
+                    if a.skip as u64 * a.alignment() as u64 == a.index.entries[i].size as u64 {
                         a.next += 1;
                         a.skip = 0
                     }
@@ -443,7 +747,27 @@ fn attempt<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
         .flatten()
 }
 impl Video {
+    pub(crate) fn allow_pitched(&mut self) {
+        if let Decoder::Web(d) = &mut self.decoder {
+            d.pitched = true;
+        }
+    }
     pub(crate) fn try_vulkan(&mut self) -> bool {
+        if let Decoder::Web(d) = &self.decoder {
+            self.vkweb = attempt(|| {
+                vkweb::Stream::open(
+                    d.codec,
+                    d.hevc.as_ref(),
+                    self.w,
+                    self.h,
+                    &mut self.file,
+                    &self.index,
+                    &mut self.packet,
+                )
+            })
+            .map(Box::new);
+            return self.vkweb.is_some();
+        }
         let Decoder::Avc(d) = &self.decoder else {
             return false;
         };
@@ -513,6 +837,11 @@ impl Video {
         make: impl FnOnce(i32, i32) -> Option<nvdec::Planes>,
     ) -> bool {
         if let Decoder::Web(d) = &mut self.decoder {
+            // AV1 interop triggered a GPU error on RTX 4090 (621.47).
+            // When Vulkan is unavailable, keep AV1 on CPU unless explicitly requested.
+            if d.codec == web::Codec::Av1 && std::env::var_os("WV_AV1_NVDEC").is_none() {
+                return false;
+            }
             d.planes = make(self.w, self.h);
             return d.accelerate();
         }
@@ -545,6 +874,9 @@ impl Video {
             _ => 0,
         }
     }
+    pub(crate) fn extra_codec(&self) -> bool {
+        matches!(self.decoder, Decoder::Extra(_))
+    }
     pub fn avc(&self) -> bool {
         matches!(self.decoder, Decoder::Avc(_))
     }
@@ -567,6 +899,7 @@ impl Video {
     pub fn pixels(&self) -> Pixels<'_> {
         match &self.decoder {
             Decoder::Web(d) => d.frame(),
+            Decoder::Extra(d) => d.pixels(),
             Decoder::Avc(d) => d.frame(),
             Decoder::Rle(d) => Pixels::Rle(d.pixels(), d.bytes),
             Decoder::Jpeg(p) => Pixels::Jpeg(p),
@@ -577,6 +910,41 @@ impl Video {
     }
     fn read(&mut self, pts: &mut f64) -> Option<i32> {
         if let Decoder::Web(d) = &mut self.decoder {
+            if let Some(stream) = &mut self.vkweb {
+                let Some(e) = self.index.entries.get(self.next) else {
+                    return Some(0);
+                };
+                if attempt(|| stream.read(&mut self.file, &self.index, self.next, &mut self.packet))
+                    .is_some()
+                {
+                    *pts = self.index.seconds(e.tick);
+                    self.next += 1;
+                    return Some(1);
+                }
+                // Rebuild the software reference chain at the previous keyframe.
+                self.vkweb = None;
+                d.reset();
+                #[cfg(windows)]
+                if d.codec == web::Codec::Hevc {
+                    d.accelerate();
+                }
+                let wanted = self.next;
+                while self.next > 0 && !self.index.entries[self.next].key {
+                    self.next -= 1;
+                }
+                while self.next < wanted {
+                    if d.read(
+                        &mut self.file,
+                        &self.index,
+                        &mut self.next,
+                        &mut self.packet,
+                        pts,
+                    )? != 1
+                    {
+                        return None;
+                    }
+                }
+            }
             return d.read(
                 &mut self.file,
                 &self.index,
@@ -615,10 +983,16 @@ impl Video {
             self.next += 1;
             return Some(1);
         }
+        if let Decoder::Extra(d) = &mut self.decoder {
+            attempt(|| d.read(&mut self.file, &self.index, self.next, &mut self.packet))?;
+            *pts = self.index.seconds(e.tick);
+            self.next += 1;
+            return Some(1);
+        }
         self.packet.resize(e.size as usize, 0);
         at(&mut self.file, e.offset, &mut self.packet)?;
         match &mut self.decoder {
-            Decoder::Web(_) | Decoder::Avc(_) => unreachable!(),
+            Decoder::Web(_) | Decoder::Avc(_) | Decoder::Extra(_) => unreachable!(),
             Decoder::Rle(d) => d.decode(&self.packet)?,
             Decoder::Jpeg(p) => {
                 if !mjpeg::unpack(&self.packet, self.w, self.h, p) {
@@ -641,23 +1015,93 @@ impl Video {
     }
 }
 impl Audio {
+    fn source_channels(&self) -> u8 {
+        if self.surround() {
+            2
+        } else {
+            self.channels
+        }
+    }
+    pub(crate) fn surround(&self) -> bool {
+        match &self.coding {
+            Sound::Dolby(d) => d.surround(),
+            Sound::Lossless(r) => r.surround(),
+            _ => false,
+        }
+    }
+    pub(crate) fn set_output(&mut self, ch: u8) {
+        if !self.surround() {
+            return;
+        }
+        self.channels = match ch {
+            6 | 8 => ch,
+            _ => 2,
+        };
+        match &mut self.coding {
+            Sound::Dolby(d) => d.set_output(self.channels),
+            _ => {}
+        }
+    }
+    fn alignment(&self) -> u32 {
+        match self.coding {
+            Sound::Pcm(k) => k.bytes() * self.channels as u32,
+            _ => 0,
+        }
+    }
     pub fn rate(&self) -> i32 {
         self.index.scale as i32
     }
     pub fn samples(&mut self, volume: i32) -> &[u8] {
-        if matches!(self.coding, Sound::Pcm(true)) || volume != 100 {
+        if volume == 0 {
+            self.buf.fill(0);
+            return &self.buf;
+        }
+        #[cfg(target_endian = "little")]
+        if volume != 100 && self.buf.as_ptr().cast::<i16>().is_aligned() && self.buf.len() % 2 == 0
+        {
+            // The buffer is aligned, contains only complete samples and has
+            // no simultaneous views. Every i16 bit pattern is valid.
+            let samples = unsafe {
+                std::slice::from_raw_parts_mut(
+                    self.buf.as_mut_ptr().cast::<i16>(),
+                    self.buf.len() / 2,
+                )
+            };
+            crate::pcm16::gain(samples, volume);
+            return &self.buf;
+        }
+        if volume != 100 {
             for word in self.buf.chunks_exact_mut(2) {
-                let x = if matches!(self.coding, Sound::Pcm(true)) {
-                    i16::from_be_bytes([word[0], word[1]])
-                } else {
-                    i16::from_le_bytes([word[0], word[1]])
-                };
+                let x = i16::from_le_bytes([word[0], word[1]]);
                 word.copy_from_slice(&((x as i32 * volume / 100) as i16).to_ne_bytes())
             }
         }
         &self.buf
     }
     fn read(&mut self, pts: &mut f64) -> Option<i32> {
+        if let Sound::Lossless(d) = &mut self.coding {
+            return attempt(|| {
+                d.read(
+                    &mut self.file,
+                    &self.index,
+                    &mut self.next,
+                    self.channels,
+                    &mut self.buf,
+                    pts,
+                )
+            });
+        }
+        if let Sound::Dolby(d) = &mut self.coding {
+            return attempt(|| {
+                d.read(
+                    &mut self.file,
+                    &self.index,
+                    &mut self.next,
+                    &mut self.buf,
+                    pts,
+                )
+            });
+        }
         if let Sound::Opus(d) = &mut self.coding {
             return attempt(|| {
                 d.read(
@@ -669,21 +1113,23 @@ impl Audio {
                 )
             });
         }
-        if let Sound::Aac(d) = &mut self.coding {
-            return d.read(
-                &mut self.file,
-                &self.index,
-                &mut self.next,
-                self.channels,
-                &mut self.buf,
-                pts,
-            );
+        if let Sound::Packet(d) = &mut self.coding {
+            return attempt(|| {
+                d.read(
+                    &mut self.file,
+                    &self.index,
+                    &mut self.next,
+                    self.channels,
+                    &mut self.buf,
+                    pts,
+                )
+            });
         }
         let Some(e) = self.index.entries.get(self.next) else {
             return Some(0);
         };
-        let align = 2 * self.channels as u32;
-        let offset = self.skip * align;
+        let align = self.alignment();
+        let offset = self.skip.checked_mul(align)?;
         // Queue at most 2048 sample frames regardless of file chunk size.
         let n = (e.size.checked_sub(offset)? / align).min(2048);
         if n == 0 {
@@ -691,6 +1137,9 @@ impl Audio {
         }
         self.buf.resize((n * align) as usize, 0);
         at(&mut self.file, e.offset + offset as u64, &mut self.buf)?;
+        if let Sound::Pcm(kind) = self.coding {
+            kind.convert(&mut self.buf);
+        }
         *pts = self.index.seconds(e.tick + self.skip as u64);
         self.skip += n;
         if self.skip * align == e.size {

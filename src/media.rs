@@ -1,6 +1,6 @@
 use std::path::Path;
 pub const TYPES: &str =
-    "webm mkv ivf opus mp4 m4v mov avi mp1 mp2 mp3 wav flac m4a m4b aac ogg oga aiff aif alac mka caf";
+    "webm mkv ivf opus mp4 m4v mov avi mp1 mp2 mp3 wav flac m4a m4b aac ogg oga aiff aif alac mka caf qt 3gp 3g2 ac3 eac3 ec3 ac4 dts truehd thd wv tta";
 pub fn play(file: &Path) -> bool {
     if !file
         .extension()

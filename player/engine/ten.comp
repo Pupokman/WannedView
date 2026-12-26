@@ -1,0 +1,53 @@
+#version 450
+// glslang -V --target-env vulkan1.1 ten.comp -o ten.spv
+layout(local_size_x=16, local_size_y=16) in;
+layout(set=0,binding=0,std430) readonly buffer Source {uint src[];};
+layout(set=0,binding=1,std430) readonly buffer Overlay {uint ui[];};
+layout(set=0,binding=2,std430) writeonly buffer Target {uint dst[];};
+layout(push_constant) uniform Geometry{
+ ivec2 inputSize; ivec2 outputSize;
+ ivec2 origin; ivec2 picture;
+ int full; int matrix; int bgr; int uiStart; int uiEnd;
+} p;
+
+// P010 is little-endian with a six-bit pad below each 10-bit sample.
+float luma(ivec2 pos) {
+ uint pair=src[(pos.y*p.inputSize.x+pos.x)>>1];
+ return float((pair>>uint(6+16*(pos.x&1)))&1023u);
+}
+vec2 chroma(ivec2 pos){
+ uint pair=src[(p.inputSize.x*(p.inputSize.y+pos.y)>>1)+pos.x];
+ return vec2((pair>>6)&1023u,pair>>22);
+}
+vec3 rgb(vec2 uv) {
+ vec2 a=clamp(uv*vec2(p.inputSize)-0.5,vec2(0),vec2(p.inputSize-1));
+ ivec2 i=ivec2(a), j=min(i+1,p.inputSize-1);
+ vec2 t=fract(a);
+ float y=mix(mix(luma(i),luma(ivec2(j.x,i.y)),t.x),mix(luma(ivec2(i.x,j.y)),luma(j),t.x),t.y);
+ ivec2 c=p.inputSize/2;
+ a=clamp(uv*vec2(c)-0.5,vec2(0),vec2(c-1));
+ i=ivec2(a);j=min(i+1,c-1);t=fract(a);
+ vec2 cbcr=mix(mix(chroma(i),chroma(ivec2(j.x,i.y)),t.x),mix(chroma(ivec2(i.x,j.y)),chroma(j),t.x),t.y);
+ y=p.full!=0 ? y/1023.0 : (y-64.0)/876.0;
+ cbcr=(cbcr-512.0)/(p.full!=0?1023.0:896.0);
+ vec2 coeff=p.matrix==9 ? vec2(0.2627,0.0593) :
+ (p.matrix==5||p.matrix==6||(p.matrix==2&&p.inputSize.y<=576)) ? vec2(0.299,0.114) : vec2(0.2126,0.0722);
+ vec2 rb=y+2.0*(1.0-coeff)*cbcr.yx;
+ float g=(y-dot(coeff,rb))/(1.0-coeff.x-coeff.y);
+ return clamp(vec3(rb.x,g,rb.y),0.0,1.0);
+}
+void main(){
+ ivec2 pos=ivec2(gl_GlobalInvocationID.xy);
+ if(any(greaterThanEqual(pos,p.outputSize)))return;
+ int index=pos.y*p.outputSize.x+pos.x;
+ vec2 uv=(vec2(pos-p.origin)+0.5)/vec2(p.picture);
+ vec3 color=vec3(17,20,25)/255.0;
+ if(all(greaterThanEqual(uv,vec2(0)))&&all(lessThan(uv,vec2(1))))color=rgb(uv);
+ if(pos.y>=p.uiStart&&pos.y<p.uiEnd){
+  vec4 o=unpackUnorm4x8(ui[index]);
+  color=o.rgb+color*(1.0-o.a);
+ }
+ uvec3 code=uvec3(round(clamp(color,0.0,1.0)*1023.0));
+ if(p.bgr!=0)code=code.bgr;
+ dst[index]=code.r|(code.g<<10)|(code.b<<20)|0xc0000000u;
+}

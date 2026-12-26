@@ -32,8 +32,18 @@ pub(crate) struct WaiterThreadHandle {
 
 impl WaiterThreadHandle {
     pub(crate) fn submit(&self, request: SubmissionWaitRequest) -> Result<(), VulkanCommonError> {
-        self.shared.wait_requests.lock().unwrap().push(request);
-        self.shared.waker_semaphore.wake()
+        // The first wait on a timeline already covers the subsequent
+        // monotonically increasing values. Wake only for a new timeline.
+        let mut pending = self.shared.wait_requests.lock().unwrap();
+        let wake = !pending
+            .iter()
+            .any(|r| r.semaphore.semaphore == request.semaphore.semaphore);
+        pending.push(request);
+        drop(pending);
+        if wake {
+            self.shared.waker_semaphore.wake()?;
+        }
+        Ok(())
     }
 }
 
@@ -96,7 +106,12 @@ impl WaiterThread {
 
                 semaphores.push(self.shared.waker_semaphore.semaphore.semaphore);
                 wait_values.push(self.shared.waker_semaphore.wait_value().0);
+                // A timeline may have multiple pending frames. Wait on the
+                // first outstanding value only, then drain all completed work.
                 for req in requests.iter() {
+                    if semaphores.contains(&req.semaphore.semaphore) {
+                        continue;
+                    }
                     semaphores.push(req.semaphore.semaphore);
                     wait_values.push(req.wait_for.0);
                 }
@@ -126,7 +141,7 @@ impl WaiterThread {
                 std::mem::take(&mut *requests).into_iter().partition(|r| {
                     let value = semaphore_values
                         .entry(r.semaphore.semaphore)
-                        .or_insert(r.semaphore.counter_value().unwrap());
+                        .or_insert_with(|| r.semaphore.counter_value().unwrap());
                     *value >= r.wait_for
                 });
             *requests = unfinished;

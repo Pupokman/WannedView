@@ -149,14 +149,11 @@ impl VulkanDevice {
 
         let mut vk_synch_2_feature =
             vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
-        let mut vk_video_maintenance1_feature =
-            vk::PhysicalDeviceVideoMaintenance1FeaturesKHR::default().video_maintenance1(true);
 
         let device_create_info = device_create_info
             .queue_create_infos(&queue_create_infos)
             .enabled_extension_names(&required_extensions_as_ptrs)
-            .push_next(&mut vk_synch_2_feature)
-            .push_next(&mut vk_video_maintenance1_feature);
+            .push_next(&mut vk_synch_2_feature);
 
         let device = unsafe {
             instance
@@ -204,20 +201,11 @@ impl VulkanDevice {
                         .collect::<Vec<_>>()
                 });
         let transfer_queue = queue_from_device(device.clone(), &queue_indices.transfer, 0);
-        let compute_queue =
-            if queue_indices.compute.family_index == queue_indices.transfer.family_index {
-                if queue_indices.transfer.queue_count > 1 {
-                    queue_from_device(device.clone(), &queue_indices.transfer, 1)
-                } else {
-                    transfer_queue.clone()
-                }
-            } else {
-                queue_from_device(device.clone(), &queue_indices.compute, 0)
-            };
-        let wgpu_queue =
-            queue_from_device(device.clone(), &queue_indices.graphics_transfer_compute, 0);
+        let compute_queue = transfer_queue.clone();
+        let wgpu_queue = transfer_queue.clone();
 
         let queues = Queues {
+            inline_copy: queue_indices.inline_copy,
             transfer: transfer_queue,
             compute: compute_queue,
             h264_decode: VideoQueues::new(h264_decode_queues.into_boxed_slice()).map(Arc::new),

@@ -1,10 +1,10 @@
 // Common discovery for 4:2:0 streams. Hardware support does not imply
 // a bitstream parser or an implemented submission path in the player.
-use crate::VideoDevice;
 use crate::backends::vulkan::{
     vulkan_adapter::VulkanAdapter, vulkan_device::caps::query_video_format_properties,
     vulkan_instance::VulkanInstance,
 };
+use crate::VideoDevice;
 use ash::vk;
 use std::ffi::CStr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +38,15 @@ impl Profile {
             _ => 8,
         }
     }
+    /// Player support. Web codecs have a separate Vulkan session in native/vkweb.
     pub fn playable(self) -> bool {
+        self.avc()
+            || matches!(
+                self,
+                HevcMain | HevcMain10 | Av1Main | Av1Main10 | Vp9Profile0 | Vp9Profile2
+            )
+    }
+    pub fn avc(self) -> bool {
         matches!(self, AvcBaseline | AvcMain | AvcHigh)
     }
     fn operation(self) -> (vk::VideoCodecOperationFlagsKHR, &'static CStr) {
@@ -68,7 +76,7 @@ impl Limits {
     }
 }
 // VK_KHR_video_decode_vp9 postdates ash 0.38. Mirror the two query-only
-// C structs from Khronos vulkan_core.h. No VP9 command structs are needed.
+// C structs from Khronos vulkan_core.h. Submission structures live in native/vkweb/vp9.rs.
 #[repr(C)]
 struct Vp9Query {
     ty: vk::StructureType,
@@ -214,7 +222,7 @@ pub fn inventory() -> Option<Vec<(String, Vec<Limits>)>> {
     )
 }
 pub fn open(profile: Profile, w: u32, h: u32, refs: u32) -> Option<VideoDevice> {
-    if !profile.playable() {
+    if !profile.avc() {
         return None;
     }
     let v = VulkanInstance::new(&Default::default()).ok()?;

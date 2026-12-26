@@ -73,6 +73,8 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
     let mut index = Index::default();
     let mut audio = None;
     let mut samples = 0;
+    let mut audio_align = 0;
+    let mut mp3_frames = 0;
     for (_, list) in hd
         .iter()
         .filter(|(k, b)| k == b"LIST" && b.starts_with(b"strl"))
@@ -90,7 +92,7 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
         }
         match h.get(..4)? {
             b"vids" if spec.is_none() => {
-                if le(fmt, 0)? != 40 || short(fmt, 12)? != 1 {
+                if le(fmt, 0)? < 40 || le(fmt, 0)? as usize > fmt.len() || short(fmt, 12)? != 1 {
                     return None;
                 }
                 let w = le(fmt, 4)? as i32;
@@ -103,7 +105,7 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
                         bytes: bits as usize / 8,
                         flip: height > 0,
                     },
-                    _ => return None,
+                    tag => extra::fourcc(tag, fmt.get(40..)?)?,
                 };
                 let mut aspect = w as f64 / h as f64;
                 if let Some(props) = get(&info, b"vprp") {
@@ -125,14 +127,32 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
             b"auds" if audio.is_none() && spec.is_some() => {
                 let channels = short(fmt, 2)?;
                 let hz = le(fmt, 4)?;
-                if short(fmt, 0)? != 1
-                    || !(1..=2).contains(&channels)
-                    || short(fmt, 14)? != 16
-                    || short(fmt, 12)? != 2 * channels
-                    || unit as u64 * hz as u64 != rate as u64
-                {
+                let mut tag = short(fmt, 0)?;
+                if tag == 0xfffe {
+                    if short(fmt, 16)? < 22
+                        || fmt.get(26..40)? != [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]
+                    {
+                        return None;
+                    }
+                    tag = short(fmt, 24)?;
+                }
+                if !(1..=2).contains(&channels) || !(8000..=192000).contains(&hz) {
                     return None;
                 }
+                let coding = if tag == 0x55 {
+                    mp3_frames = if hz >= 32000 { 1152 } else { 576 };
+                    Sound::Packet(packet_audio::DecoderState::mpeg(3, hz, channels as u64, 0)?.0)
+                } else {
+                    if !matches!(tag, 1 | 3) || unit as u64 * hz as u64 != rate as u64 {
+                        return None;
+                    }
+                    let kind = packed::Kind::new(short(fmt, 14)? as u64, false, tag == 3)?;
+                    audio_align = kind.bytes() * channels as u32;
+                    if short(fmt, 12)? as u32 != audio_align {
+                        return None;
+                    }
+                    Sound::Pcm(kind)
+                };
                 samples = le(h, 32)? as u64;
                 audio = Some((
                     Index {
@@ -140,7 +160,7 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
                         ..Index::default()
                     },
                     channels as u8,
-                    Sound::Pcm(false),
+                    coding,
                 ));
             }
             _ => return None,
@@ -155,6 +175,7 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
         return None;
     }
     let mut expected = base + 4;
+    let mut repeats = 0;
     for row in idx.chunks_exact(16) {
         let p = base + le(row, 8)? as u64;
         let size = le(row, 12)?;
@@ -167,10 +188,19 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
             return None;
         }
         match &row[..4] {
-            b"00dc" | b"00db" => index.add(p + 8, size, period, true)?,
+            // A zero-length AVI video chunk holds the previous frame.
+            b"00dc" | b"00db" if size == 0 && !index.entries.is_empty() => {
+                repeats += 1;
+                index.end = index.end.checked_add(period as u64)?;
+            }
+            b"00dc" | b"00db" => index.add(p + 8, size, period, le(row, 4)? & 16 != 0)?,
             b"01wb" => {
-                let (a, ch, _) = audio.as_mut()?;
-                let align = *ch as u32 * 2;
+                let (a, _, _) = audio.as_mut()?;
+                if mp3_frames != 0 {
+                    a.add(p + 8, size, mp3_frames, true)?;
+                    continue;
+                }
+                let align = audio_align;
                 if size % align != 0 {
                     return None;
                 }
@@ -179,10 +209,13 @@ pub(super) fn parse(f: &mut File, len: u64) -> Option<Layout> {
             _ => return None,
         }
     }
-    if expected != end || index.entries.len() != frames || frames != le(avih, 16)? as usize {
+    if expected != end
+        || index.entries.len() + repeats != frames
+        || frames != le(avih, 16)? as usize
+    {
         return None;
     }
-    if audio.as_ref().is_some_and(|(a, _, _)| a.end != samples) {
+    if mp3_frames == 0 && audio.as_ref().is_some_and(|(a, _, _)| a.end != samples) {
         return None;
     }
     Some(Layout {

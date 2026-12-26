@@ -3,6 +3,7 @@ mod mjpeg;
 mod music;
 mod native;
 mod pacing;
+mod pcm16;
 #[cfg(windows)]
 mod playback_timer;
 mod qtrle;
@@ -11,6 +12,7 @@ mod scale420;
 mod software_rgb;
 #[cfg(windows)]
 mod track_menu;
+mod wave;
 
 #[cfg(windows)]
 mod subtitle_loader;
@@ -80,26 +82,43 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
     let mut total = music
         .as_ref()
         .map_or_else(|| duration(video.0).max(duration(audio.0)), |m| m.length);
-    if init_player(file.as_ptr(), has_video as i32) == 0 {
+    total = tracks.total.unwrap_or(total);
+    let ten = hw && has_video && rust_container && request_ten(video.0);
+    if init_player(file.as_ptr(), if ten { 2 } else { has_video as i32 }) == 0 {
         return Err("Не удалось создать окно");
     }
     if hw && rust_container {
         select_acceleration(video.0);
     }
-    let sound = has_audio
-        && sound_open(
-            music
-                .as_ref()
-                .map_or(local_audio.map_or(48000, |a| a.0), |m| m.rate as i32),
-            music
-                .as_ref()
-                .map_or(local_audio.map_or(2, |a| a.1), |m| m.channels()),
-        ) != 0;
+    if !tracks.indexing() {
+        begin_preview(video.0, path);
+    }
+    let sound = if let Some(m) = music.as_mut() {
+        m.configure(speaker_count());
+        if sound_format(m.rate as i32, m.channels(), m.format) != 0 {
+            true
+        } else {
+            m.configure(2);
+            if sound_format(m.rate as i32, m.channels(), m.format) != 0 {
+                true
+            } else if m.format != music::Format::Int16 {
+                music = music::Music::open_mode(path, false);
+                music
+                    .as_ref()
+                    .is_some_and(|s| sound_open(s.rate as i32, s.channels()) != 0)
+            } else {
+                false
+            }
+        }
+    } else {
+        has_audio && open_track_audio(audio.0)
+    };
     if !sound && !has_video {
         return Err("Нет устройства вывода звука");
     }
     let mut subs = captions::external(path);
     let mut selected = usize::from(!subs.is_empty());
+    let external_count = subs.len();
     subs.append(&mut tracks.subtitles);
     let mut offset = 0i32;
     set_delay(offset);
@@ -113,6 +132,7 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
             subs.len()
         )
     }
+    let mut extra_frames = 0u64;
     let mut jpeg_frames = 0u64;
     let mut qtrle_frames = 0u64;
     let (mut av1_frames, mut vp9_frames, mut nv_frames) = (0u64, 0u64, 0u64);
@@ -121,6 +141,8 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
     let mut avc_frames = 0u64;
     let mut d3d_frames = 0u64;
     let mut vk_frames = 0u64;
+    let mut vk_hevc = 0u64;
+    let (mut vk_av1, mut vk_vp9) = (0u64, 0u64);
     let mut bitmap_frames = 0u64;
 
     let mut v_end = !has_video;
@@ -158,7 +180,12 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
     let mut last_refill = Instant::now();
     let mut audio_clock = 0.;
     let mut audio_valid = false;
+    let mut delayed_seek: Option<f64> = None;
+    let mut index_stall = false;
     let mut seek_preview = false;
+    // While over_controls, freeze the audio clock and remember whether to
+    // resume. The thumb follows every move, decoder seeks are rate limited.
+    let mut scrub: Option<(bool, f64, Instant)> = None;
     let timed = timed_video(video.0);
     #[cfg(windows)]
     let frame_timer = playback_timer::PlaybackTimer::new(timed);
@@ -173,6 +200,10 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
     // smoothed estimate avoids an extra refresh on slower renderers.
     let mut upload_lead = 0.001f64;
     loop {
+        #[cfg(test)]
+        if frames >= 100 && std::env::var_os("WV_START_CHECK").is_some() {
+            break;
+        }
         let mut displayed_pts = None;
         let mut staged = false;
         let mut fraction = 0.;
@@ -211,11 +242,13 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         } else {
             wait
         };
-        let key = event(event_wait, &mut fraction);
+        let key = event(if index_stall { 35 } else { event_wait }, &mut fraction);
+        dirty |= update_preview(total);
+        dirty |= tracks.poll_text(&mut subs);
         if started && !paused && wait >= 0 {
             worst_event = worst_event.max(polling.elapsed().as_secs_f64() - wait as f64 / 1000.);
         }
-        if !paused && started {
+        if !paused && started && !index_stall {
             pos = base + start.elapsed().as_secs_f64();
             let remaining = buffered();
             if audio_valid && remaining > 0.0 && !stage.ready() {
@@ -248,24 +281,24 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         let mut jump = None;
         if key != 0 {
             last = Instant::now();
-            // Mouse motion only reveals hidden controls. The UI has no hover state.
+            // Plain motion over the image need not invalidate a staged frame.
             dirty |= !ui || key != 'u' as i32;
             ui = true;
             let action = char::from_u32(key as u32).unwrap_or_default();
             #[allow(unused_mut)]
             let mut command = match action {
-                't' if tracks.audio.len() > 1 => 100 + (active + 1) % tracks.audio.len(),
-                'j' if !subs.is_empty() => 200 + (selected + 1) % (subs.len() + 1),
+                't' | 'T' if tracks.audio.len() > 1 => 100 + (active + 1) % tracks.audio.len(),
+                'j' | 'J' if !subs.is_empty() => 200 + (selected + 1) % (subs.len() + 1),
                 '[' => 301,
                 ']' => 302,
                 'k' => 303,
                 _ => 0,
             };
             #[cfg(windows)]
-            if action == 'p' && has_video {
+            if matches!(action, 'p' | 'T' | 'J') && has_video {
                 pause_audio(1);
                 let before = Instant::now();
-                command = track_menu::show(&tracks.labels, active, &subs, selected, offset);
+                command = track_menu::show(&tracks.labels, active, &subs, selected, offset, action);
                 start += before.elapsed();
                 if started && !paused {
                     pause_audio(0)
@@ -275,7 +308,9 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 100..=123 if sound && command - 100 != active => {
                     let changed = switch_audio(audio.0, &mut tracks, &mut active, command - 100);
                     eprintln!("audio_selected={} changed={changed}", active + 1);
-                    total = duration(video.0).max(duration(audio.0));
+                    total = tracks
+                        .total
+                        .unwrap_or_else(|| duration(video.0).max(duration(audio.0)));
                     // Reset just the device clock. A language change must not
                     // rebuild video references or restart the GPU decoder.
                     if seek_to(audio.0, pos) == 0 {
@@ -321,9 +356,15 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                     start = last;
                     pause_audio((paused || !started) as i32)
                 }
+                '0'..='9' if total > 0. => jump = Some(total * (action as u8 - b'0') as f64 / 10.),
                 '<' => jump = Some(pos - 5.),
                 '>' => jump = Some(pos + 5.),
-                's' => jump = Some(total * fraction),
+                's' => {
+                    if let Some((was_paused, ..)) = scrub.take() {
+                        paused = was_paused;
+                    }
+                    jump = Some(total * fraction);
+                }
                 '+' => volume = (volume + 5).min(100),
                 '-' => volume = (volume - 5).max(0),
                 'v' => volume = (fraction.clamp(0., 1.) * 100.) as i32,
@@ -356,8 +397,88 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 _ => {}
             }
         }
-        if loop_b.is_some_and(|b| pos >= b) {
+        if let Some(x) = scrubbing() {
+            let (_, previous_x, preview) = scrub.get_or_insert_with(|| {
+                pause_audio(1);
+                let was = paused;
+                paused = true;
+                step = false;
+                (was, x, Instant::now())
+            });
+            if has_video && total > 0. && *previous_x != x && preview.elapsed().as_millis() >= 90 {
+                *previous_x = x;
+                *preview = Instant::now();
+                jump = Some(total * x);
+            }
+        } else if jump.is_none() && loop_b.is_some_and(|b| pos >= b) {
             jump = loop_a
+        }
+        if tracks.indexing() {
+            let edge = duration(video.0).min(if sound { duration(audio.0) } else { f64::MAX }) - 2.;
+            if let Some(at) = jump {
+                delayed_seek = None;
+                if at > edge {
+                    delayed_seek = Some(at);
+                    jump = None;
+                }
+            }
+            if index_stall {
+                start = Instant::now();
+                base = pos;
+            }
+            if extend_index(video.0, audio.0, &mut tracks, active)
+                .ok_or("Не удалось дочитать индекс MKV")?
+            {
+                let old = subs.get(selected.wrapping_sub(1)).map(|s| s.0.clone());
+                subs.truncate(external_count);
+                subs.append(&mut tracks.subtitles);
+                if selected > external_count {
+                    selected = old
+                        .and_then(|name| subs.iter().position(|s| s.0 == name))
+                        .map_or(0, |i| i + 1);
+                    subtitle(if selected == 0 {
+                        std::ptr::null()
+                    } else {
+                        subs[selected - 1].1.as_ptr()
+                    });
+                }
+                let complete = !tracks.indexing();
+                if complete {
+                    total = duration(video.0).max(duration(audio.0));
+                    tracks.total = None;
+                    #[cfg(test)]
+                    eprintln!("indexed_ms={}", opened.elapsed().as_millis());
+                    begin_preview(video.0, path);
+                    update_preview(total);
+                }
+                let available =
+                    duration(video.0).min(if sound { duration(audio.0) } else { f64::MAX });
+                if complete || delayed_seek.is_some_and(|at| at <= available - 2.) {
+                    if let Some(at) = delayed_seek.take() {
+                        jump = Some(at);
+                    }
+                }
+                second = u64::MAX;
+                // Software prefetchers retain an Arc to the original prefix.
+                if !using_vulkan(video.0) && jump.is_none() {
+                    jump = Some(pos);
+                }
+                if index_stall && started && !paused {
+                    pause_audio(0);
+                }
+                index_stall = false;
+                dirty = true;
+            } else if pos >= edge && jump.is_none() {
+                // A slow disk must not block the window thread at the end of
+                // the prefix. Keep pumping close, keyboard and pointer input.
+                index_stall = true;
+                pause_audio(1);
+                stage.cancel();
+                title(string(&format!("{} · Чтение MKV {}%", name, tracks.progress())).as_ptr());
+                continue;
+            } else {
+                index_stall = false;
+            }
         }
         if let Some(to) = jump {
             target = clamp(to, total);
@@ -370,7 +491,10 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
             if has_video && seek_to(video.0, target) == 0 {
                 return Err("Не удалось перемотать видео");
             }
+            // A preview is silent. Only seek and refill the audio decoder
+            // once, when the user releases the timeline.
             if sound
+                && scrub.is_none()
                 && !music
                     .as_mut()
                     .map_or_else(|| seek_to(audio.0, target) != 0, |m| m.seek(target))
@@ -384,11 +508,12 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
             pos = target;
             base = target;
             v_end = !has_video;
-            a_end = !sound;
+            a_end = !sound || scrub.is_some();
             step = paused && has_video;
             dirty = true;
         }
-        if ui && !paused && last.elapsed().as_secs_f64() > 2. && !stage.ready() {
+        if ui && !paused && last.elapsed().as_secs_f64() > 2. && !stage.ready() && !over_controls()
+        {
             ui = false;
             dirty |= !timed || v_end;
         }
@@ -446,7 +571,11 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                             v_end = true;
                             break;
                         }
-                        -1 if hevc(video.0)=>return Err("Для HEVC нужен совместимый декодер NVIDIA NVDEC и поддерживаемый профиль видео"),
+                        -1 if hevc(video.0) => {
+                            return Err(
+                                "Для HEVC нужен совместимый профиль Vulkan Video или NVIDIA NVDEC",
+                            )
+                        }
                         -1 => return Err("Ошибка декодирования видео"),
                         _ => pending = Some(pts),
                     }
@@ -514,6 +643,15 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                         }
                     }
                 }
+                if kind == 15 {
+                    vk_hevc += 1;
+                }
+                if kind == 13 {
+                    vk_av1 += 1;
+                }
+                if kind == 14 {
+                    vk_vp9 += 1;
+                }
                 if kind == 8 {
                     av1_frames += 1
                 }
@@ -544,6 +682,9 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 }
                 if kind == 3 {
                     qtrle_frames += 1;
+                }
+                if kind == 16 {
+                    extra_frames += 1;
                 }
                 if kind == 2 {
                     jpeg_frames += 1;
@@ -585,7 +726,7 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         }
         if dirty {
             let before = Instant::now();
-            if staged {
+            if staged && !ten_active() {
                 stage.present();
             } else if !draw(video.0, pos, total, paused as i32, ui as i32, volume) {
                 return Err("Ошибка вывода видео");
@@ -616,9 +757,36 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
             dirty = false
         }
         // Do window-manager work after presentation, never on the deadline.
-        if second != pos as u64 || key != 0 {
+        if second != pos as u64 || (key != 0 && key != 'u' as i32 && key != 'r' as i32) {
             second = pos as u64;
             let mut label = String::new();
+            if let Some(m) = &music {
+                if let Some(codec) = m.name() {
+                    label.push_str(&format!(" · {codec}"))
+                }
+                let format = match m.format {
+                    music::Format::Int16 => "S16",
+                    music::Format::Int32 => "S32",
+                    music::Format::Float => "F32",
+                };
+                label.push_str(&format!(
+                    " · {} Гц · {} · {} кан.",
+                    m.rate,
+                    format,
+                    m.channels()
+                ));
+            }
+            if tracks.indexing() {
+                label.push_str(&format!("  · Чтение MKV {}%", tracks.progress()));
+            }
+            if let Some(codec) = codec_name(audio.0) {
+                let layout = match local_sound(audio.0).map(|a| a.1) {
+                    Some(8) => "7.1",
+                    Some(6) => "5.1",
+                    _ => "2.0",
+                };
+                label.push_str(&format!(" · {codec} → PCM {layout}"));
+            }
             if tracks.labels.len() > 1 {
                 label.push_str(&format!("  Аудио {}/{}", active + 1, tracks.labels.len()))
             }
@@ -629,6 +797,11 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                     subs.len()
                 ))
             }
+            if ten_active() {
+                label.push_str(" · 10 бит");
+            } else if ten {
+                label.push_str(" · вывод 8 бит");
+            }
             title(
                 string(&format!(
                     "{}   {} / {}   {}%  {}  {}{label}  — Wanned View",
@@ -637,10 +810,24 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                     stamp(total),
                     volume,
                     if loop_b.is_some() { "A–B" } else { "" },
-                    if last_video_kind == 11 {
+                    if last_video_kind == 15 {
+                        "HEVC · Vulkan Video"
+                    } else if last_video_kind == 13 {
+                        "AV1 · Vulkan Video"
+                    } else if last_video_kind == 14 {
+                        "VP9 · Vulkan Video"
+                    } else if last_video_kind == 11 {
                         "NVDEC · VRAM"
                     } else if last_video_kind == 10 {
                         "NVDEC · RAM"
+                    } else if last_video_kind == 7 {
+                        "H.264 · Vulkan Video"
+                    } else if last_video_kind == 6 {
+                        "H.264 · D3D11"
+                    } else if last_video_kind == 16 {
+                        codec_name(video.0).unwrap_or("Video")
+                    } else if last_video_kind == 5 {
+                        "H.264 · CPU"
                     } else if av1_frames != 0 {
                         "AV1 · CPU"
                     } else if vp9_frames != 0 {
@@ -685,8 +872,19 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         if started && !paused {
             pos = base + start.elapsed().as_secs_f64();
         }
-        wait = if paused && (!step || v_end) {
-            -1
+        wait = if scrubbing()
+            .is_some_and(|x| has_video && total > 0. && scrub.is_some_and(|(_, prev, _)| x != prev))
+            && !step
+        {
+            16
+        } else if paused && (!step || v_end) {
+            if preview_wait() {
+                16
+            } else if tracks.indexing() {
+                50
+            } else {
+                -1
+            }
         } else if !started || (!v_end && pending.is_none()) || (!a_end && buffered() < cache / 2.) {
             0
         } else {
@@ -707,8 +905,10 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 .clamp(1, cap)
         };
     }
+    #[cfg(test)]
+    eprintln!("output_bits={}", if ten_active() { 10 } else { 8 });
     eprintln!("timed_frames={paced_count} late_frames={late_count} over_1ms={over_one} max_early_ms={:.4} max_delay_ms={:.4}",ahead*1000.,peak_present*1000.);
-    eprintln!("frames={frames} audio_blocks={audio_blocks} duration={total:.3} rust_audio={rust_audio} rust_mjpeg={jpeg_frames} rust_qtrle={qtrle_frames} rust_container={rust_container} rust_bitmap={bitmap_frames} rust_h264={avc_frames} rust_av1={av1_frames} rust_vp9={vp9_frames} nvdec={nv_frames} nvdec_vram={direct_nv} d3d11_h264={d3d_frames} vulkan_h264={vk_frames} underruns={underruns} max_late_ms={:.2} decode_ms={:.2} draw_ms={:.2} upload_ms={:.2} wait_over_ms={:.2} first_ms={:.2} clock_ms={:.2} present_late_ms={:.2} peak_frame={worst_picture} over_33ms={late_presentations} staged={staged_count} stage_peak_ms={:.2}",peak_late*1000.,worst_decode*1000.,worst_draw*1000.,worst_upload*1000.,worst_event*1000.,first_picture.unwrap_or_default()*1000.,clock_start.unwrap_or_default()*1000.,peak_present*1000.,stage_peak*1000.);
+    eprintln!("frames={frames} audio_blocks={audio_blocks} duration={total:.3} rust_audio={rust_audio} rust_extra={extra_frames} rust_mjpeg={jpeg_frames} rust_qtrle={qtrle_frames} rust_container={rust_container} rust_bitmap={bitmap_frames} rust_h264={avc_frames} rust_av1={av1_frames} rust_vp9={vp9_frames} nvdec={nv_frames} nvdec_vram={direct_nv} d3d11_h264={d3d_frames} vulkan_h264={vk_frames} vulkan_av1={vk_av1} vulkan_vp9={vk_vp9} vulkan_hevc={vk_hevc} underruns={underruns} max_late_ms={:.2} decode_ms={:.2} draw_ms={:.2} upload_ms={:.2} wait_over_ms={:.2} first_ms={:.2} clock_ms={:.2} present_late_ms={:.2} peak_frame={worst_picture} over_33ms={late_presentations} staged={staged_count} stage_peak_ms={:.2}",peak_late*1000.,worst_decode*1000.,worst_draw*1000.,worst_upload*1000.,worst_event*1000.,first_picture.unwrap_or_default()*1000.,clock_start.unwrap_or_default()*1000.,peak_present*1000.,stage_peak*1000.);
     Ok(())
 }
 fn main() {
@@ -734,3 +934,14 @@ fn bounds() {
 
 #[cfg(all(test, target_os = "linux"))]
 mod controls_test;
+
+#[test]
+#[ignore = "run alone with WV_INPUT and WV_HIDDEN=1 for real-time presentation metrics"]
+fn playback_check() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    unsafe {
+        let result = play(&path);
+        finish();
+        result.unwrap();
+    }
+}

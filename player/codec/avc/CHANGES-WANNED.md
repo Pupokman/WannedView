@@ -63,3 +63,7 @@ slice_context.rs avoid redundant motion and reference calculations.
 * For complete progressive pictures of at least 27,000 macroblocks without row synchronization, keep only the predictor used by co-located direct mode. Spatial and temporal direct prediction both prefer L0 and take L1 only when L0 is absent. Construct this table from the completed block records after deblocking. Preserve both lists while reconstructing and filtering.
 * One entry covers a uniform 16×16 macroblock. A split marker indexes a separate array of sixteen records. Only nonnegative reference indices are usable. Field pictures and row synchronization retain their original layout.
 * The unit test checks 288 queries across uniform and split predictions, L1-only selection, absent references and an invalid offset. The additional 4K checks cover spatial prediction with four slices and temporal prediction with B-pyramid.
+
+## Wanned View 8.0
+
+Derive PartialEq for the parsed sequence parameter set. The player accepts repeated H.264 headers when only VUI clock fields differ and the container supplies the timeline.

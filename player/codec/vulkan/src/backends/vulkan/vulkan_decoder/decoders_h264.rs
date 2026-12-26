@@ -91,6 +91,7 @@ pub(crate) struct VulkanBytesDecoderH264 {
 }
 
 struct BytesOutput {
+    indexed: bool,
     frame_sorter: FrameSorter<RawFrameData>,
     on_frame_callback: Box<dyn FnMut(OutputFrame<RawFrameData>) + Send>,
 }
@@ -102,8 +103,12 @@ impl VulkanBytesDecoderH264 {
         on_frame_callback: Box<dyn FnMut(OutputFrame<RawFrameData>) + Send>,
         waiter_thread: Arc<WaiterThreadHandle>,
     ) -> Result<Self, VulkanDecoderError> {
-        let transfer_queue_idx = decoding_device.queues.transfer.family_index;
-        let decoder = VulkanDecoderH264::new(
+        let transfer_queue_idx = if decoding_device.queues.inline_copy {
+            decoding_device.h264_decode_queues.family_index
+        } else {
+            decoding_device.queues.transfer.family_index
+        };
+        let mut decoder = VulkanDecoderH264::new(
             decoding_device,
             parameters,
             ImageModifiers {
@@ -112,6 +117,10 @@ impl VulkanBytesDecoderH264 {
                 usage_flags: Default::default(),
             },
         )?;
+        decoder.decoder.inline_copy = decoder.decoder.decoding_device.queues.inline_copy;
+        if parameters.indexed_output {
+            decoder.decoder.output_from = parameters.output_from;
+        }
         let submission_tracker = SubmissionTracker::new(
             decoder.decoder.tracker.semaphore_tracker.semaphore.clone(),
             waiter_thread,
@@ -122,6 +131,7 @@ impl VulkanBytesDecoderH264 {
             decoder,
             submission_tracker,
             output: Arc::new(Mutex::new(BytesOutput {
+                indexed: parameters.indexed_output,
                 frame_sorter: FrameSorter::default(),
                 on_frame_callback,
             })),
@@ -152,6 +162,24 @@ impl VideoDecoderBackend for VulkanBytesDecoderH264 {
             let Some(submission) = self.decoder.decode(instruction)? else {
                 continue;
             };
+            // Keep the same completion and error checks for reference-only
+            // pictures. Release the input buffer only after the decode fence.
+            if let Some(done) = submission.preroll_done {
+                let pools = submission.decoder.tracker.command_buffer_pools.clone();
+                let resources = submission.in_flight_resources;
+                let query = submission.result_query;
+                let failed = self.decoder.event_processor.decode_failed_flag();
+                self.submission_tracker
+                    .submit(Duration::MAX, done, move || {
+                        pools.mark_submitted_as_free(done);
+                        if query.is_some_and(|q| q.check_results_blocking().is_err()) {
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                        drop(resources);
+                    })
+                    .map_err(VulkanDecoderError::from)?;
+                continue;
+            }
             let (frame, semaphore_wait_value) = submission.download_to_buffer()?;
 
             let command_buffer_pools = self.decoder.decoder.tracker.command_buffer_pools.clone();
@@ -196,6 +224,10 @@ impl VideoDecoderBackend for VulkanBytesDecoderH264 {
 
 impl BytesOutput {
     fn send_frame(&mut self, frame: DecodeResult<RawFrameData>) {
+        if self.indexed {
+            (self.on_frame_callback)(frame.into());
+            return;
+        }
         let frames = self.frame_sorter.put(frame);
         for frame in frames {
             (self.on_frame_callback)(frame);

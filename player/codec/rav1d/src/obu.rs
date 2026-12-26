@@ -1768,7 +1768,7 @@ fn parse_film_grain(
 }
 
 fn parse_frame_hdr(
-    c: &Rav1dContext,
+    strict: bool,
     state: &Rav1dState,
     seqhdr: &Rav1dSequenceHeader,
     temporal_id: u8,
@@ -1933,10 +1933,7 @@ fn parse_frame_hdr(
                 gb.get_bits(seqhdr.order_hint_n_bits.into());
             }
         }
-        if c.strict_std_compliance
-            && frame_type == Rav1dFrameType::Intra
-            && refresh_frame_flags == 0xff
-        {
+        if strict && frame_type == Rav1dFrameType::Intra && refresh_frame_flags == 0xff {
             return Err(EINVAL);
         }
         size = parse_frame_size(state, seqhdr, None, frame_size_override, gb)?;
@@ -2313,7 +2310,7 @@ fn parse_obus(
             // but it was also pooling, which we've dropped for now.
 
             let frame_hdr = parse_frame_hdr(
-                c,
+                c.strict_std_compliance,
                 state,
                 state.seq_hdr.as_ref().ok_or(EINVAL)?,
                 temporal_id,
@@ -2655,4 +2652,64 @@ pub(crate) fn rav1d_parse_obus(
             );
         })
         .map(|_| gb.len())
+}
+
+/// Header-only state for a hardware decoder. Retain the same reference
+/// metadata as parse_obus, without allocating pixel planes or worker threads.
+#[derive(Default)]
+pub struct HardwareHeaders(Rav1dState);
+impl HardwareHeaders {
+    pub fn sequence(&mut self, payload: &[u8]) -> Option<Dav1dSequenceHeader> {
+        if payload.is_empty() {
+            return None;
+        }
+        let mut bits = GetBits::new(payload);
+        let sequence = parse_seq_hdr(&mut bits, false).ok()?;
+        if bits.has_error() != 0 {
+            return None;
+        }
+        self.0.seq_hdr = Some(Arc::new(DRav1d::from_rav1d(sequence.clone())));
+        Some(sequence.into())
+    }
+
+    pub fn picture(
+        &mut self,
+        payload: &[u8],
+        temporal: u8,
+    ) -> Option<(crate::include::dav1d::headers::Dav1dFrameHeader, usize)> {
+        if payload.is_empty() {
+            return None;
+        }
+        let mut bits = GetBits::new(payload);
+        let seq = self.0.seq_hdr.as_ref()?;
+        let hdr = parse_frame_hdr(false, &self.0, seq, temporal, 0, &mut bits).ok()?;
+        if bits.has_error() != 0 {
+            return None;
+        }
+        if hdr.show_existing_frame != 0 {
+            let saved = self
+                .0
+                .refs
+                .get(hdr.existing_frame_idx as usize)?
+                .p
+                .p
+                .frame_hdr
+                .clone()?;
+            if saved.frame_type == Rav1dFrameType::Key {
+                for slot in &mut self.0.refs {
+                    slot.p.p.frame_hdr = Some(saved.clone());
+                    slot.p.p.seq_hdr = Some(seq.clone());
+                }
+            }
+        } else if hdr.refresh_frame_flags != 0 {
+            let shared = Arc::new(DRav1d::from_rav1d(hdr.clone()));
+            for (i, slot) in self.0.refs.iter_mut().enumerate() {
+                if hdr.refresh_frame_flags & (1 << i) != 0 {
+                    slot.p.p.frame_hdr = Some(shared.clone());
+                    slot.p.p.seq_hdr = Some(seq.clone());
+                }
+            }
+        }
+        Some((hdr.into(), bits.byte_pos()))
+    }
 }

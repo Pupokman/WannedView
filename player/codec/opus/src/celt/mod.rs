@@ -635,8 +635,17 @@ impl CeltDecoder {
     /// Params: `x` is floating PCM sample.
     /// Returns: saturated i16 PCM.
     fn float_to_i16(x: f32) -> i16 {
-        let v = x.round().clamp(i16::MIN as f32, i16::MAX as f32);
-        v as i16
+        let a = x.abs().min(32768.);
+        if x.is_nan() {
+            return 0;
+        }
+        let whole = a as i32;
+        let value = whole + i32::from(a - whole as f32 >= 0.5);
+        if x < 0. {
+            (-value) as i16
+        } else {
+            value.min(32767) as i16
+        }
     }
 
     /// Return frame output start offset inside `decode_mem`.
@@ -891,8 +900,7 @@ impl CeltDecoder {
                 postfilter_tapset
             );
         }
-        if postfilter_pitch > 0 {
-        }
+        if postfilter_pitch > 0 {}
         tell = ec.tell();
         if trace_this_packet {
             debug_trace!(
@@ -1033,8 +1041,7 @@ impl CeltDecoder {
             if boost > 0 {
                 dynalloc_logp = (dynalloc_logp - 1).max(2);
             }
-            if trace_this_packet {
-            }
+            if trace_this_packet {}
         }
         if trace_this_packet {
             debug_trace!(
@@ -1187,8 +1194,7 @@ impl CeltDecoder {
         } else {
             "quant_all_bands_mono"
         };
-        if trace_this_packet {
-        }
+        if trace_this_packet {}
         let collapse_masks = if let Some(ref mut side) = mdct_side {
             bands::quant_all_bands_stereo(
                 self.mode,
@@ -1275,8 +1281,7 @@ impl CeltDecoder {
                 collapse_nonfull_count
             );
         }
-        if trace_this_packet {
-        }
+        if trace_this_packet {}
         if trace_this_packet && coded_channels == 2 {
             let mid_abs = mdct_in.iter().map(|v| v.abs()).sum::<f32>();
             let side_abs = mdct_side
@@ -1574,8 +1579,7 @@ impl CeltDecoder {
                 if self.channels == 1 {
                     let sum_l_before: f32 = denorm.iter().map(|x| x.abs()).sum();
                     let sum_r_before: f32 = denorm_side.iter().map(|x| x.abs()).sum();
-                    if trace_this_packet {
-                    }
+                    if trace_this_packet {}
                     if packet_idx == 2135 {
                         debug_trace!(
                             "R pkt2135 denorm abs_sum: L={:.6} R={:.6}",
@@ -1610,8 +1614,7 @@ impl CeltDecoder {
                         denorm[i] = 0.5 * (denorm[i] + denorm_side[i]);
                     }
                     let sum_mono_after: f32 = denorm.iter().map(|x| x.abs()).sum();
-                    if trace_this_packet {
-                    }
+                    if trace_this_packet {}
                     if packet_idx == 2135 {
                         debug_trace!(
                             "R pkt2135 mono abs_sum after downmix: {:.6}",
@@ -1700,8 +1703,7 @@ impl CeltDecoder {
         let trace_transient_pkt5 =
             packet_idx == 5 && is_transient && lm == 3 && frame_size_48k == 960;
         let trace_long_pkt6 = packet_idx == 6 && !is_transient && lm == 3 && frame_size_48k == 960;
-        if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {
-        }
+        if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {}
         if trace_transient_pkt5 {
             let denorm_abs: f32 = denorm.iter().map(|x| x.abs()).sum();
             let data = format!(
@@ -1804,8 +1806,7 @@ impl CeltDecoder {
                 }
                 if (packet_idx == 0 || (2127..=2129).contains(&packet_idx))
                     && (packet_idx == 0 || b == 0 || b + 1 == m_blocks)
-                {
-                }
+                {}
             }
             base_synth.copy_from_slice(&self.decode_mem[out_start..out_start + frame_size_48k]);
             if trace_transient_pkt5 {
@@ -1908,8 +1909,7 @@ impl CeltDecoder {
                         .unwrap_or(0.0)
                 );
             }
-            if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {
-            }
+            if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {}
             base_synth.copy_from_slice(&self.decode_mem[out_start..out_start + frame_size_48k]);
         }
         if packet_idx == 0 || (2127..=2129).contains(&packet_idx) {
@@ -2294,99 +2294,33 @@ impl CeltDecoder {
                 self.deemph_mem[0]
             );
         }
-        for ch in 0..self.channels as usize {
-            let decode_mem_ch = if ch == 0 {
-                &self.decode_mem
-            } else {
-                &self.decode_mem_right
-            };
-            let mut ch_synth = decode_mem_ch[out_start..out_start + frame_size_48k].to_vec();
-            self.apply_deemph(ch, &mut ch_synth);
-            if packet_idx == 6 && ch == 0 {
-                let post_abs_sum: f32 = ch_synth.iter().map(|x| x.abs()).sum();
-                let data = format!(
-                    "{{\"packet_idx\":{},\"stage\":\"post_deemph\",\"post_abs_sum\":{},\"post_first8\":[{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9}],\"deemph_mem0_out\":{}}}",
-                    packet_idx,
-                    post_abs_sum,
-                    ch_synth.get(0).copied().unwrap_or(0.0),
-                    ch_synth.get(1).copied().unwrap_or(0.0),
-                    ch_synth.get(2).copied().unwrap_or(0.0),
-                    ch_synth.get(3).copied().unwrap_or(0.0),
-                    ch_synth.get(4).copied().unwrap_or(0.0),
-                    ch_synth.get(5).copied().unwrap_or(0.0),
-                    ch_synth.get(6).copied().unwrap_or(0.0),
-                    ch_synth.get(7).copied().unwrap_or(0.0),
-                    self.deemph_mem[ch]
-                );
+        if self.channels == 2 && output_samples == frame_size_48k && !accum {
+            // Keep both independent recurrences live together. Do not mutate
+            // postfilter history or allocate a copy of either channel.
+            let left = &self.decode_mem[out_start..out_start + frame_size_48k];
+            let right = &self.decode_mem_right[out_start..out_start + frame_size_48k];
+            let (mut l, mut r) = (self.deemph_mem[0], self.deemph_mem[1]);
+            let c = self.mode.preemph[0];
+            for ((&a, &b), pair) in left.iter().zip(right).zip(out.chunks_exact_mut(2)) {
+                let x = a + l;
+                let y = b + r;
+                l = c * x;
+                r = c * y;
+                pair[0] = Self::float_to_i16(x);
+                pair[1] = Self::float_to_i16(y);
             }
-            if packet_idx == 905 && ch == 0 {
-                let post_deemph_abs: f32 = ch_synth.iter().map(|x| x.abs()).sum();
-                let first_n = ch_synth.len().min(8);
-                debug_trace!(
-                    "R pkt905 post_deemph abs_sum={:.6} first{}={:?}",
-                    post_deemph_abs,
-                    first_n,
-                    &ch_synth[..first_n]
-                );
-            }
-            if debug_packet && ch == 0 {
-                let post_deemph_abs: f32 = ch_synth.iter().map(|x| x.abs()).sum();
-                let mut first8_csv = String::new();
-                for x in ch_synth.iter().take(8) {
-                    if !first8_csv.is_empty() {
-                        first8_csv.push(';');
-                    }
-                    first8_csv.push_str(&format!("{:.6}", x));
-                }
-                let data = format!(
-                    "{{\"packet_idx\":{},\"post_deemph_abs\":{},\"deemph_mem0_out\":{},\"post_deemph_first8_csv\":\"{}\"}}",
-                    packet_idx, post_deemph_abs, self.deemph_mem[ch], first8_csv
-                );
-            }
-            if trace_this_packet && ch == 0 {
-                let post_deemph_abs: f32 = ch_synth.iter().map(|x| x.abs()).sum();
-            }
-            if trace_this_packet && ch == 1 {
-                let post_deemph_abs: f32 = ch_synth.iter().map(|x| x.abs()).sum();
-            }
-            if packet_idx == 0 && ch == 0 && frame_size_48k > 170 {
-                let mut win_csv = String::new();
-                for i in 160..=170 {
-                    if !win_csv.is_empty() {
-                        win_csv.push(';');
-                    }
-                    let si = Self::float_to_i16(ch_synth[i]);
-                    win_csv.push_str(&format!("{i}:{:.6}:{si}", ch_synth[i]));
-                }
-                let mut win2_csv = String::new();
-                if frame_size_48k > 220 {
-                    for i in 200..=220 {
-                        if !win2_csv.is_empty() {
-                            win2_csv.push(';');
-                        }
-                        let si = Self::float_to_i16(ch_synth[i]);
-                        win2_csv.push_str(&format!("{i}:{:.6}:{si}", ch_synth[i]));
-                    }
-                }
-            }
-            self.write_output_channel_i16(out, &ch_synth, ch, accum)?;
-            if packet_idx == 6 && ch == 0 {
-                let out_len = output_samples * self.channels as usize;
-                let out_slice = &out[..out_len];
-                let out_abs_sum: i64 = out_slice.iter().map(|&x| (x as i64).abs()).sum();
-                let data = format!(
-                    "{{\"packet_idx\":{},\"stage\":\"post_quant_i16\",\"out_abs_sum\":{},\"out_first8\":[{},{},{},{},{},{},{},{}]}}",
-                    packet_idx,
-                    out_abs_sum,
-                    out_slice.get(0).copied().unwrap_or(0),
-                    out_slice.get(1).copied().unwrap_or(0),
-                    out_slice.get(2).copied().unwrap_or(0),
-                    out_slice.get(3).copied().unwrap_or(0),
-                    out_slice.get(4).copied().unwrap_or(0),
-                    out_slice.get(5).copied().unwrap_or(0),
-                    out_slice.get(6).copied().unwrap_or(0),
-                    out_slice.get(7).copied().unwrap_or(0)
-                );
+            self.deemph_mem[0] = l;
+            self.deemph_mem[1] = r;
+        } else {
+            for ch in 0..self.channels as usize {
+                let decode_mem_ch = if ch == 0 {
+                    &self.decode_mem
+                } else {
+                    &self.decode_mem_right
+                };
+                let mut ch_synth = decode_mem_ch[out_start..out_start + frame_size_48k].to_vec();
+                self.apply_deemph(ch, &mut ch_synth);
+                self.write_output_channel_i16(out, &ch_synth, ch, accum)?;
             }
         }
 
@@ -2473,5 +2407,19 @@ fn tf_decode(
     for t in tf_res.iter_mut().take(end).skip(start) {
         let idx = 4 * usize::from(is_transient) + 2 * tf_select as usize + *t as usize;
         *t = TF_SELECT_TABLE[lm][idx] as i32;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pcm_rounding_matches_float_round() {
+    for i in -32770..=32770 {
+        for f in [0., 0.125, 0.49999997, 0.5, 0.50000006, 0.875] {
+            let v = i as f32 + f;
+            assert_eq!(CeltDecoder::float_to_i16(v), v.round() as i16);
+        }
+    }
+    for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(CeltDecoder::float_to_i16(x), x.round() as i16);
     }
 }

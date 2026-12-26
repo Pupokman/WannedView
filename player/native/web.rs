@@ -213,6 +213,34 @@ impl Av1 {
         }
     }
 }
+// Dispatch once per row or plane, so LLVM can vectorize constant shifts.
+fn narrow(dst: &mut [u8], src: &[u16], bits: i32) {
+    fn pack<const SHIFT: u32>(dst: &mut [u8], src: &[u16]) {
+        for (d, x) in dst.iter_mut().zip(src) {
+            *d = (x >> SHIFT) as u8;
+        }
+    }
+    match bits {
+        8 => pack::<0>(dst, src),
+        10 => pack::<2>(dst, src),
+        12 => pack::<4>(dst, src),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn narrow_exact() {
+    for depth in [8, 10, 12] {
+        let raw: Vec<u16> = (0..1 << depth).collect();
+        let mut out = vec![0; raw.len()];
+        narrow(&mut out, &raw, depth);
+        assert!(out
+            .iter()
+            .zip(raw)
+            .all(|(&d, x)| d == (x >> (depth - 8)) as u8));
+    }
+}
+
 // The decoder owns these rows until picture_unref. Validate dimensions and
 // format before looking at plane pointers, including 10/12-bit source frames.
 unsafe fn copy_picture(p: &Dav1dPicture, w: usize, h: usize, out: &mut [u8]) -> Option<()> {
@@ -241,6 +269,13 @@ unsafe fn copy_picture(p: &Dav1dPicture, w: usize, h: usize, out: &mut [u8]) -> 
             let dst = out.get_mut(offset..offset + width)?;
             if bpp == 1 {
                 std::ptr::copy_nonoverlapping(line, dst.as_mut_ptr(), width)
+            } else if line.cast::<u16>().is_aligned() {
+                // The checked stride covers all visible samples in this row.
+                narrow(
+                    dst,
+                    std::slice::from_raw_parts(line.cast::<u16>(), width),
+                    p.p.bpc,
+                );
             } else {
                 for (j, s) in dst.iter_mut().enumerate() {
                     *s = (line.cast::<u16>().add(j).read_unaligned() >> (p.p.bpc - 8)) as u8
@@ -301,6 +336,7 @@ pub(super) struct Web {
     #[cfg(windows)]
     pub(super) planes: Option<nvdec::Planes>,
     pub(super) codec: Codec,
+    pub(super) pitched: bool,
     pub(super) hevc: Option<hevc::Config>,
     w: usize,
     h: usize,
@@ -311,13 +347,14 @@ pub(super) struct Web {
 }
 impl Web {
     pub(super) fn new(codec: Codec, w: i32, h: i32) -> Option<Self> {
-        if w <= 0 || h <= 0 || w % 2 != 0 || h % 2 != 0 || w as i64 * h as i64 > 35_000_000 {
+        if !super::cinema_size(w as u32, h as u32) {
             return None;
         }
         let (w, h) = (w as usize, h as usize);
         Some(Self {
             codec,
             hevc: None,
+            pitched: false,
             w,
             h,
             worker: None,
@@ -469,6 +506,9 @@ impl Web {
     }
     pub(super) fn frame(&self) -> Pixels<'_> {
         if let Some(p) = &self.direct {
+            if self.pitched && !p.packed() {
+                return Pixels::Pitched([p.rows(0), p.rows(1), p.rows(2)]);
+            }
             return p.pixels();
         }
         if let Some(p) = self.scaled {
@@ -484,9 +524,19 @@ impl Web {
         Pixels::Yuv(y, u, v)
     }
     fn decode_vp9(&mut self, bytes: &[u8]) -> Option<bool> {
-        let decoder = self
-            .vp9
-            .get_or_insert_with(|| Box::new(oxideav_vp9::Vp9SequenceDecoder::new()));
+        let decoder = self.vp9.get_or_insert_with(|| {
+            let mut decoder = Box::new(oxideav_vp9::Vp9SequenceDecoder::new());
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            let useful = match self.w * self.h {
+                0..=230_400 => 1,
+                230_401..=921_600 => 3,
+                921_601..=2_073_600 => 5,
+                _ => 8,
+            };
+            let budget = cores.saturating_sub(1).clamp(1, useful);
+            decoder.set_execution_context(&oxideav_core::ExecutionContext::with_threads(budget));
+            decoder
+        });
         let mut shown = false;
         for piece in oxideav_vp9::split_superframe(bytes) {
             let Some(p) = decoder.push_frame(piece).ok()? else {
@@ -500,11 +550,18 @@ impl Web {
             {
                 return None;
             }
-            if p.y.len() + p.u.len() + p.v.len() != self.buf.len() {
+            let n = self.w * self.h;
+            if p.y.len() != n
+                || p.u.len() != n / 4
+                || p.v.len() != n / 4
+                || self.buf.len() != n * 3 / 2
+            {
                 return None;
             }
-            for (s, v) in self.buf.iter_mut().zip(p.y.iter().chain(&p.u).chain(&p.v)) {
-                *s = (*v >> (p.bit_depth - 8)) as u8
+            let (y, uv) = self.buf.split_at_mut(n);
+            let (u, v) = uv.split_at_mut(n / 4);
+            for (dst, src) in [(y, &p.y), (u, &p.u), (v, &p.v)] {
+                narrow(dst, src, p.bit_depth as i32);
             }
             shown = true;
         }
@@ -518,7 +575,7 @@ impl Web {
     ) -> Option<ReadyFrame> {
         let size = self.downscale(scalers, target);
         // Unscaled display and the frame export API use packed I420.
-        if size.is_none() && self.direct.as_ref().is_some_and(|p| !p.packed()) {
+        if !self.pitched && size.is_none() && self.direct.as_ref().is_some_and(|p| !p.packed()) {
             let p = self.direct.take()?;
             self.buf.resize(self.w * self.h * 3 / 2, 0);
             // SAFETY: retained default-allocator picture, validated at receive.
@@ -528,6 +585,7 @@ impl Web {
     }
     fn prefetch(&mut self, mut f: File, index: Arc<Index>, from: usize) -> Option<Worker> {
         let (w, h, codec) = (self.w, self.h, self.codec);
+        let pitched = self.pitched;
         let mut plan = Plan::for_stream(w, h, &index);
         if codec == Codec::Av1
             && plan.parallel == 1
@@ -577,6 +635,7 @@ impl Web {
                     let Some(mut view) = Web::new(codec, w as i32, h as i32) else {
                         return false;
                     };
+                    view.pitched = pitched;
                     let mut filters = Default::default();
                     for (id, buf, direct, _) in frames {
                         view.buf = buf;
@@ -610,6 +669,7 @@ impl Web {
                 let Some(mut cpu) = Web::new(codec, w as i32, h as i32) else {
                     return false;
                 };
+                cpu.pitched = pitched;
                 let mut scalers: [Scaler; 3] = Default::default();
                 let mut compressed = Vec::new();
                 let mut packet = Pending::default();

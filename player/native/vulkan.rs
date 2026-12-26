@@ -1,8 +1,8 @@
 // Demux and presentation are independent of the Vulkan codec. A driver
 // advertising a profile is insufficient without a matching packet feeder.
-use super::{access::Annex, at, File, Index};
+use super::{at, avc, File, Index};
 use gpu_video::{
-    parameters::DecoderParameters,
+    parameters::{AvccPrefixLength, DecoderParameters, InputBytestreamFormatH264},
     profiles::{self, Profile},
     BytesDecoderH264, DecoderEvent, EncodedInputChunk, OutputFrame, RawFrameData, VideoDevice,
 };
@@ -13,32 +13,61 @@ use std::sync::{
 };
 
 trait Feeder {
-    fn start(&mut self, device: &VideoDevice, output: Output) -> Option<()>;
-    fn submit(&mut self, packet: &[u8], is_sync: bool, pts: u64) -> Option<()>;
+    fn start(&mut self, device: &VideoDevice, output: Output, output_from: u64) -> Option<()>;
+    fn submit(&mut self, packet: &[u8], is_sync: bool, pts: u64, preroll: bool) -> Option<()>;
     fn finish(&mut self) -> Option<()>;
 }
 type Output = Box<dyn FnMut(OutputFrame<RawFrameData>) + Send>;
 struct Avc {
     decoder: Option<BytesDecoderH264>,
-    annex: Annex,
-    scratch: Vec<u8>,
+    prefix: AvccPrefixLength,
+    headers: Vec<u8>,
+    config: Vec<u8>,
+    depth: u32,
 }
 impl Feeder for Avc {
-    fn start(&mut self, device: &VideoDevice, output: Output) -> Option<()> {
+    fn start(&mut self, device: &VideoDevice, output: Output, output_from: u64) -> Option<()> {
         self.decoder = None;
         let params = DecoderParameters {
-            max_in_flight_submissions: 1,
+            max_in_flight_submissions: self.depth,
+            indexed_output: true,
+            output_from,
+            bytestream_format: InputBytestreamFormatH264::Avcc {
+                prefix_length: self.prefix,
+            },
             ..Default::default()
         };
         self.decoder = Some(device.create_bytes_decoder_h264(params, output).ok()?);
         Some(())
     }
-    fn submit(&mut self, packet: &[u8], is_sync: bool, pts: u64) -> Option<()> {
-        self.annex.packet(packet, is_sync, &mut self.scratch)?;
+    fn submit(&mut self, packet: &[u8], is_sync: bool, pts: u64, preroll: bool) -> Option<()> {
+        // Discard only non-reference VCL slices before the output cutoff.
+        // Keep SEI and all IDR/reference access units in the decoder.
+        let mut disposable = preroll && !is_sync;
+        avc::visit_nals(
+            packet,
+            self.prefix.prefix_byte_length(),
+            is_sync,
+            &self.config,
+            |nal| {
+                disposable &= matches!(nal[0], 1 | 9 | 12);
+            },
+        )?;
+        if disposable {
+            return Some(());
+        }
         let decoder = self.decoder.as_mut()?;
+        if is_sync {
+            decoder
+                .decode(EncodedInputChunk {
+                    data: &self.headers,
+                    pts: Some(pts),
+                })
+                .ok()?;
+        }
         decoder
             .decode(EncodedInputChunk {
-                data: &self.scratch,
+                data: packet,
                 pts: Some(pts),
             })
             .ok()?;
@@ -73,6 +102,12 @@ pub(crate) struct Stream {
     device: VideoDevice,
     input: usize,
     drained: bool,
+    pub(super) output_from: u64,
+    // All submissions, completed or not, count towards the same memory cap.
+    depth: usize,
+    limit: usize,
+    pending: Vec<u64>,
+    ready: Vec<OutputFrame<RawFrameData>>,
     pub(crate) current: Option<RawFrameData>,
     dimensions: (u32, u32),
 }
@@ -89,16 +124,58 @@ impl Stream {
             100 => Profile::AvcHigh,
             _ => return None,
         };
+        if cfg.sps_nals.len() != 1 || cfg.pps_nals.len() != 1 || !super::cinema_size(w, h) {
+            return None;
+        }
+        let prefix = match cfg.length_size {
+            1 => AvccPrefixLength::Bytes1,
+            2 => AvccPrefixLength::Bytes2,
+            4 => AvccPrefixLength::Bytes4,
+            _ => return None,
+        };
+        // Preserve emulation-prevention bytes. Avc::new has already validated
+        // exactly one SPS and PPS, each stored with a 16-bit length in avcC.
+        let mut headers = Vec::new();
+        let mut rest = config.get(6..)?;
+        for kind in [7, 8] {
+            if kind == 8 {
+                rest = rest.strip_prefix(&[1])?;
+            }
+            let len = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?);
+            let nal = rest.get(2..2 + len as usize)?;
+            if nal.first()? & 31 != kind || (cfg.length_size == 1 && len > 255) {
+                return None;
+            }
+            headers.extend_from_slice(&(len as u32).to_be_bytes()[4 - cfg.length_size..]);
+            headers.extend_from_slice(nal);
+            rest = &rest[2 + len as usize..];
+        }
+        let depth = if w * h > 16_777_216 {
+            3
+        } else if w * h >= 4_000_000 {
+            5
+        } else {
+            6
+        };
         let feeder = Box::new(Avc {
             decoder: None,
-            annex: Annex::new(config)?,
-            scratch: Vec::new(),
+            prefix,
+            headers,
+            config: config.to_vec(),
+            depth,
         });
         let coded = (
             (sps.pic_width_in_mbs_minus1 + 1) * 16,
             (sps.pic_height_in_map_units_minus1 + 1) * 16,
         );
-        Self::open(profile, coded, (w, h), sps.max_num_ref_frames, feeder)
+        Self::open(
+            profile,
+            coded,
+            (w, h),
+            sps.max_num_ref_frames,
+            feeder,
+            depth as usize,
+        )
     }
     fn open(
         profile: Profile,
@@ -106,25 +183,35 @@ impl Stream {
         dimensions: (u32, u32),
         refs: u32,
         mut feeder: Box<dyn Feeder>,
+        depth: usize,
     ) -> Option<Self> {
         let device = profiles::open(profile, coded.0, coded.1, refs)?;
         let (delivery, out) = Delivery::new();
-        feeder.start(&device, out)?;
+        feeder.start(&device, out, 0)?;
         Some(Self {
             feeder,
             delivery,
             device,
             input: 0,
             drained: false,
+            output_from: 0,
+            depth,
+            limit: (64 * 1024 * 1024 / (dimensions.0 as usize * dimensions.1 as usize * 3 / 2))
+                .clamp(depth, 18),
+            pending: Vec::with_capacity(18),
+            ready: Vec::with_capacity(18),
             current: None,
             dimensions,
         })
     }
-    pub(super) fn seek(&mut self, n: usize) -> Option<()> {
+    pub(super) fn seek(&mut self, n: usize, output_from: u64) -> Option<()> {
         self.current = None;
+        self.ready.clear();
+        self.pending.clear();
         let (delivery, out) = Delivery::new();
         self.delivery = delivery;
-        self.feeder.start(&self.device, out)?;
+        self.feeder.start(&self.device, out, output_from)?;
+        self.output_from = output_from;
         self.input = n;
         self.drained = false;
         Some(())
@@ -138,45 +225,74 @@ impl Stream {
     ) -> Option<()> {
         self.current = None;
         let wanted = index.entries.get(n)?.tick;
-        for _ in 0..24 {
+        // Decode order can differ from presentation order. Use the verified
+        // MP4/MKV timeline rather than the SPS worst-case reorder depth.
+        while self.input < index.entries.len()
+            && self.pending.len() < self.limit
+            && (self.pending.len() < self.depth || !self.pending.contains(&wanted))
+        {
+            let e = index.entries.get(self.input)?;
+            if e.size > 16 * 1024 * 1024 {
+                return None;
+            }
+            let tick = index.composition.get(self.input).copied().unwrap_or(e.tick);
+            if tick < wanted || self.pending.contains(&tick) {
+                return None;
+            }
+            buf.resize(e.size as usize, 0);
+            at(f, e.offset, buf)?;
+            self.feeder
+                .submit(buf, e.key, tick, tick < self.output_from)?;
+            self.pending.push(tick);
+            self.input += 1;
+        }
+        if !self.drained && self.input == index.entries.len() {
+            self.feeder.finish()?;
+            self.drained = true;
+        }
+        let slot = self.pending.iter().position(|&ts| ts == wanted)?;
+        if wanted < self.output_from {
+            self.pending.swap_remove(slot);
+            return Some(());
+        }
+        loop {
             if self.delivery.overflow.load(Ordering::Acquire) {
                 return None;
             }
-            if let Ok(output) = self.delivery.frames.try_recv() {
-                let frame = output.data;
-                if output.metadata.pts != Some(wanted)
-                    || (frame.width, frame.height) != self.dimensions
-                    || frame.frame.len()
-                        != self.dimensions.0 as usize * self.dimensions.1 as usize * 3 / 2
+            let output = if let Some(i) = self
+                .ready
+                .iter()
+                .position(|f| f.metadata.pts == Some(wanted))
+            {
+                self.ready.swap_remove(i)
+            } else {
+                // SignalFrameEnd has submitted the wanted sample. A slow
+                // transfer must not force extraneous reads or a CPU restart.
+                self.delivery
+                    .frames
+                    .recv_timeout(std::time::Duration::from_millis(500))
+                    .ok()?
+            };
+            let pts = output.metadata.pts?;
+            if pts != wanted {
+                if !self.pending.contains(&pts)
+                    || self.ready.iter().any(|f| f.metadata.pts == Some(pts))
                 {
                     return None;
                 }
-                self.current = Some(frame);
-                return Some(());
+                self.ready.push(output);
+                continue;
             }
-            if self.drained {
+            let frame = output.data;
+            if (frame.width, frame.height) != self.dimensions
+                || frame.frame.len()
+                    != self.dimensions.0 as usize * self.dimensions.1 as usize * 3 / 2
+            {
                 return None;
             }
-            if let Some(e) = index.entries.get(self.input) {
-                // At most 16 reordered pictures plus two submissions, bounded
-                // further by a 48 MiB host-transfer window.
-                let frame_bytes = self.dimensions.0 as usize * self.dimensions.1 as usize * 3 / 2;
-                if self.input.saturating_sub(n) >= (48 * 1024 * 1024 / frame_bytes).min(18) {
-                    return None;
-                }
-                if e.size > 16 * 1024 * 1024 {
-                    return None;
-                }
-                let tick = index.composition.get(self.input).copied().unwrap_or(e.tick);
-                buf.resize(e.size as usize, 0);
-                at(f, e.offset, buf)?;
-                self.feeder.submit(buf, e.key, tick)?;
-                self.input += 1;
-            } else {
-                self.feeder.finish()?;
-                self.drained = true;
-            }
+            self.pending.swap_remove(slot);
+            self.current = Some(frame);
+            return Some(());
         }
-        None
     }
 }

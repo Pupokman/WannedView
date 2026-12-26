@@ -1,8 +1,8 @@
-Wanned View Media 7.0.0. GPL-3.0-only. See ../LICENSE.txt.
+Wanned View Media 8.0.0. GPL-3.0-only. See ../LICENSE.txt.
 SDL 2.32.10 https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
 libass 0.17.5 https://github.com/libass/libass (ISC)
 MSYS2 dependencies https://repo.msys2.org/mingw/mingw64/
-Symphonia 0.5.5 https://github.com/pdeljanov/Symphonia (MPL-2.0, unmodified)
+Symphonia 0.5.5 https://github.com/pdeljanov/Symphonia (MPL-2.0, local AAC and Vorbis changes)
 zune-jpeg 0.5.17 and zune-core 0.5.5 https://github.com/etemesi254/zune-image
 Symphonia audio codecs include PCM, ADPCM, MPEG audio, AAC, ALAC, FLAC and Vorbis.
 The Windows loader opens libass only for external subtitle tracks.
@@ -42,3 +42,16 @@ frame scheduling, D3D11 texture reuse and audio buffer handling.
 
 Version 7.0 adds AV1 position context tables, word-sized range decoder
 refills, pipelined scaling and timed output metrics.
+
+Version 8.0 adds partial Vulkan readback during seeks, a native RIFF PCM
+reader, high-resolution standalone WAV/FLAC output and optimized Opus CELT.
+The modified gpu-video and opus-decoder crates have CHANGES-WANNED.md files.
+Matroska AC-3 decoding uses oxideav-ac3 0.0.13 (MIT).
+
+Additional Rust media components in 8.0
+anyhow-1.0.104, bitstream-io-4.10.0, no_std_io2-0.9.1, oamd-0.1.3, oxideav-ac4-0.0.10, oxideav-cinepak-0.0.5, oxideav-dts-0.0.4, oxideav-ffv1-0.0.12, oxideav-flac-0.0.16, oxideav-h263-0.0.12, oxideav-id3-0.0.5, oxideav-mpeg12video-0.0.15, oxideav-mpeg4video-0.1.12, oxideav-prores-0.1.5, oxideav-svq-0.0.4, oxideav-tta-0.0.5, oxideav-vp8-0.2.12, oxideav-wavpack-0.0.6, truehd-0.9.0.
+Their license texts are included in the bundled Rust-Licenses.txt.
+The MPL-2.0 source of the modified Symphonia AAC and Vorbis components
+is included in player/codec in WannedView-8.0.0-Source.zip.
+Dolby, Dolby Atmos and Dolby Vision are trademarks of Dolby Laboratories.
+The Rust implementations are independent and have no Dolby certification.

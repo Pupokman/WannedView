@@ -67,6 +67,15 @@ fn entries(tab: &Boxes<'_>, scale: u32, mdat: (u64, u64), pcm: Option<u32>) -> O
         scale,
         ..Index::default()
     };
+    let rows = if pcm.is_some() {
+        offsets.len() / width
+    } else {
+        n
+    };
+    if rows as u64 > mdat.1.checked_sub(mdat.0)? {
+        return None;
+    }
+    index.entries.try_reserve_exact(rows).ok()?;
     let mut sample = 0;
     let mut g = 0;
     let mut tr = times.chunks_exact(8);
@@ -158,19 +167,35 @@ fn entries(tab: &Boxes<'_>, scale: u32, mdat: (u64, u64), pcm: Option<u32>) -> O
 }
 // MP4 ctts gives composition offsets in decode order. Validate a closed
 // presentation timeline and keep the random-access samples at GOP boundaries.
-fn presentation(st: &Boxes<'_>, index: &mut Index, delay: u64) -> Option<()> {
+fn presentation(st: &Boxes<'_>, index: &mut Index, delay: u64, hevc: bool) -> Option<()> {
     let Some(offsets) = st.find(b"ctts") else {
         return (delay == 0).then_some(());
     };
+    // ctts v1 permits signed offsets for B frames. Validate sample
+    // counts and retain the same closed-GOP and edit-list checks as v0.
+    let signed = match be(offsets, 0)? {
+        0 => false,
+        0x0100_0000 => true,
+        _ => return None,
+    };
+    let runs = be(offsets, 4)? as usize;
+    if runs > MAX_INDEX || offsets.len() != 8 + runs * 8 {
+        return None;
+    }
     let mut pts = Vec::with_capacity(index.entries.len());
-    for run in table(offsets, 8)?.chunks_exact(8) {
+    for run in offsets[8..].chunks_exact(8) {
         let n = be(run, 0)? as usize;
-        let offset = be(run, 4)? as u64;
+        let raw = be(run, 4)?;
+        let offset = if signed {
+            i64::from(raw as i32)
+        } else {
+            i64::from(raw)
+        };
         if n == 0 || n > index.entries.len() - pts.len() {
             return None;
         }
         for e in &index.entries[pts.len()..pts.len() + n] {
-            pts.push(e.tick.checked_add(offset)?.checked_sub(delay)?);
+            pts.push(e.tick.checked_add_signed(offset)?.checked_sub(delay)?);
         }
     }
     if pts.len() != index.entries.len() {
@@ -182,8 +207,13 @@ fn presentation(st: &Boxes<'_>, index: &mut Index, delay: u64) -> Option<()> {
         if end == pts.len() || index.entries[end].key {
             let first = pts[start];
             pts[start..end].sort_unstable();
-            if pts[start] != first {
+            if pts[start] != first && (!hevc || start == 0) {
                 return None;
+            }
+            // A CRA can precede leading pictures in decoding order. Its
+            // compressed index is not a safe closed-GOP seek position.
+            if pts[start] != first {
+                index.entries[start].key = false;
             }
             start = end;
         }
@@ -197,21 +227,94 @@ fn presentation(st: &Boxes<'_>, index: &mut Index, delay: u64) -> Option<()> {
     }
     Some(())
 }
+// High movie timescales can exceed 32 bits even for a feature film.
+// Version 1 widens duration and signed media time, but not the rate.
+fn edit_times(edit: &[u8], video: bool) -> Option<(u64, u64, u64)> {
+    let width = match be(edit, 0)? {
+        0 => 12,
+        0x0100_0000 => 20,
+        _ => return None,
+    };
+    let count = be(edit, 4)? as usize;
+    if !(count == 1 || count == 2 && video) || edit.len() != 8 + count * width {
+        return None;
+    }
+    let row = |offset: usize| -> Option<(u64, i64)> {
+        if be(edit, offset + width - 4)? != 65536 {
+            return None;
+        }
+        Some(if width == 12 {
+            (
+                u64::from(be(edit, offset)?),
+                i64::from(be(edit, offset + 4)? as i32),
+            )
+        } else {
+            (long(edit, offset)?, long(edit, offset + 8)? as i64)
+        })
+    };
+    let empty = if count == 2 {
+        let (gap, time) = row(8)?;
+        if time != -1 {
+            return None;
+        }
+        gap
+    } else {
+        0
+    };
+    let (duration, start) = row(8 + (count - 1) * width)?;
+    Some((duration, start.try_into().ok()?, empty))
+}
+#[test]
+fn movie_v1_edits() {
+    let mut b: Vec<u8> = [0x01000000u32, 1, 1, 0x49970000, 0, 1024, 65536]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    assert_eq!(edit_times(&b, false), Some((5_529_600_000, 1024, 0)));
+    assert_eq!(
+        audio_edit_end(691201024, 1024, 5_529_600_000, 384000, 48000),
+        Some(691201024)
+    );
+    b[16] = 0x80;
+    assert_eq!(edit_times(&b, false), None);
+    b[16] = 0;
+    b.pop();
+    assert_eq!(edit_times(&b, true), None);
+    let double: Vec<u8> = [
+        0x01000000u32,
+        2,
+        0,
+        160,
+        u32::MAX,
+        u32::MAX,
+        65536,
+        0,
+        4096,
+        0,
+        0,
+        65536,
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    assert_eq!(edit_times(&double, true), Some((4096, 0, 160)));
+    assert_eq!(edit_times(&double, false), None);
+}
+
 // An AAC-LC access unit always decodes to 1024 samples. Some MP4
 // muxers preserve the full last packet in stts and trim it only in elst.
 // Convert movie ticks once, before applying the priming delay.
-fn audio_edit_end(length: u64, delay: u64, movie_ticks: u32, clock: u64, rate: u32) -> Option<u64> {
+fn audio_edit_end(length: u64, delay: u64, movie_ticks: u64, clock: u64, rate: u32) -> Option<u64> {
     if clock == 0 || rate == 0 || delay >= length || movie_ticks == 0 {
         return None;
     }
-    let ticks = u64::from(movie_ticks).checked_mul(u64::from(rate))?;
-    let full = (length - delay).checked_mul(clock)?;
-    if ticks.abs_diff(full) <= u64::from(rate) {
+    let ticks = u128::from(movie_ticks) * u128::from(rate);
+    let full = u128::from(length - delay) * u128::from(clock);
+    if ticks.abs_diff(full) <= u128::from(rate) {
         return Some(length);
     }
-    let end = ticks
-        .checked_add(clock / 2)?
-        .checked_div(clock)?
+    let end = u64::try_from((ticks + u128::from(clock / 2)) / u128::from(clock))
+        .ok()?
         .checked_add(delay)?;
     (end > delay && end < length && length - end < 1024).then_some(end)
 }
@@ -258,7 +361,19 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
             return None;
         }
         match &header[4..8] {
-            b"moov" if movie.is_none() => movie = Some(region(f, pos + h, size - h)?),
+            b"moov" if movie.is_none() => {
+                // Long high-rate files can have many co64 offsets. Only read
+                // their table, keeping the stricter limits on packet payloads.
+                let n = usize::try_from(size - h).ok()?;
+                if n > 96 << 20 {
+                    return None;
+                }
+                let mut data = Vec::new();
+                data.try_reserve_exact(n).ok()?;
+                data.resize(n, 0);
+                at(f, pos + h, &mut data)?;
+                movie = Some(data);
+            }
             b"mdat" if media.is_none() => media = Some((pos + h, pos + size)),
             b"moof" | b"mdat" | b"moov" => return None,
             _ => {}
@@ -274,29 +389,50 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
         return None;
     }
     let mvhd = moov.find(b"mvhd")?;
-    if *mvhd.first()? != 0 {
-        return None;
-    }
-    let clock = be(mvhd, 12)? as u64;
+    let clock = be(
+        mvhd,
+        match mvhd.first()? {
+            0 => 12,
+            1 => 20,
+            _ => return None,
+        },
+    )? as u64;
     if clock == 0 {
         return None;
     }
     let mut choices = Choices::default();
     let (mut video, mut audio) = (None, None);
+    let mut remaining = INDEX_BYTES;
+    let mut account = |index: &Index| -> Option<()> {
+        remaining = remaining.checked_sub(
+            index.entries.capacity() * std::mem::size_of::<Entry>()
+                + index.composition.capacity() * 8,
+        )?;
+        Some(())
+    };
     for (_, t) in moov.0.iter().filter(|(k, _)| k == b"trak") {
         let track = Boxes::parse(t)?;
         let tk = track.find(b"tkhd")?;
-        if tk.first() != Some(&0) {
-            return None;
-        }
+        let matrix = match tk.first()? {
+            0 => 40,
+            1 => 52,
+            _ => return None,
+        };
         let md = track.group(b"mdia")?;
         let header = md.find(b"mdhd")?;
-        if header.first() != Some(&0) {
-            return None;
-        }
-        let scale = be(header, 12)?;
-        let length = be(header, 16)? as u64;
-        let language = short(header, 20).unwrap_or(0);
+        let (scale, length, language) = match header.first()? {
+            0 => (
+                be(header, 12)?,
+                be(header, 16)? as u64,
+                short(header, 20).unwrap_or(0),
+            ),
+            1 => (
+                be(header, 20)?,
+                long(header, 24)?,
+                short(header, 32).unwrap_or(0),
+            ),
+            _ => return None,
+        };
         let lang: String = [10, 5, 0]
             .into_iter()
             .map(|n| (((language >> n) & 31) as u8 + 96) as char)
@@ -307,9 +443,10 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
             continue;
         }
         if matches!(handler, b"sbtl" | b"text" | b"subt") {
-            if choices.subtitles.len() < 24 {
-                if let Some(text) = timed_text(f, &md, scale, mdat) {
-                    choices.subtitles.push((format!("{lang} · tx3g"), text));
+            if choices.deferred.len() < 24 {
+                if let Some(idx) = text_index(&md, scale, mdat) {
+                    account(&idx)?;
+                    choices.deferred.push((format!("{lang} · tx3g"), idx));
                 }
             }
             continue;
@@ -319,7 +456,18 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
         }
         if handler == b"soun" {
             let sample = md.group(b"minf")?.group(b"stbl")?.find(b"stsd")?;
-            if !matches!(sample.get(12..16)?, b"Opus" | b"mp4a" | b"sowt" | b"twos") {
+            if !matches!(
+                sample.get(12..16)?,
+                b"Opus"
+                    | b"mp4a"
+                    | b"sowt"
+                    | b"twos"
+                    | b"ac-3"
+                    | b"ec-3"
+                    | b"ac-4"
+                    | b"alac"
+                    | b"fLaC"
+            ) {
                 continue;
             }
         }
@@ -328,29 +476,15 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
         let mut audio_end = length;
         if let Some(ed) = track.find(b"edts") {
             let edit = Boxes::parse(ed)?.find(b"elst")?;
-            if be(edit, 0)? != 0 {
-                return None;
-            }
-            let base = match be(edit, 4)? {
-                1 => 8,
-                2 if be(edit, 12)? == u32::MAX
-                    && be(edit, 16)? == 65536
-                    && md.find(b"hdlr")?.get(8..12)? == b"vide" =>
-                {
-                    leading_gap = u64::from(be(edit, 8)?) * u64::from(scale) / clock;
-                    20
-                }
-                _ => return None,
-            };
-            if be(edit, base + 8)? != 65536 {
-                return None;
-            }
-            delay = be(edit, base + 4)? as u64;
-            let ticks = be(edit, base)?;
-            if md.find(b"hdlr")?.get(8..12)? == b"soun" {
+            let (ticks, start, empty) = edit_times(edit, handler == b"vide")?;
+            leading_gap =
+                u64::try_from(u128::from(empty) * u128::from(scale) / u128::from(clock)).ok()?;
+            delay = start;
+            if handler == b"soun" {
                 audio_end = audio_edit_end(length, delay, ticks, clock, scale)?;
-            } else if (u64::from(ticks) * u64::from(scale)).abs_diff(length * clock)
-                > u64::from(scale)
+            } else if (u128::from(ticks) * u128::from(scale))
+                .abs_diff(u128::from(length) * u128::from(clock))
+                > u128::from(scale)
             {
                 return None;
             }
@@ -370,7 +504,7 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
             b"vide" if video.is_none() => {
                 let w = short(sd, 40)? as i32;
                 let h = short(sd, 42)? as i32;
-                if !matches!(codec, b"avc1" | b"hvc1" | b"hev1")
+                if !matches!(codec, b"avc1" | b"hvc1" | b"hev1" | b"dvhe" | b"dvh1")
                     && (delay != 0 || st.find(b"ctts").is_some())
                 {
                     return None;
@@ -378,19 +512,44 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
                 let format = match codec {
                     b"av01" => Format::Web(web::Codec::Av1),
                     b"vp09" => Format::Web(web::Codec::Vp9),
-                    b"hvc1" | b"hev1" => {
-                        Format::Hevc(Boxes::parse(sd.get(94..)?)?.find(b"hvcC")?.to_vec())
+                    b"hvc1" | b"hev1" | b"dvhe" | b"dvh1" => {
+                        let boxes = Boxes::parse(sd.get(94..)?)?;
+                        if matches!(codec, b"dvhe" | b"dvh1") {
+                            // Only the backward-compatible HEVC base layer.
+                            // Profile 5 uses a colour encoding we cannot display.
+                            let record = boxes.find(b"dvvC").or_else(|| boxes.find(b"dvcC"))?;
+                            if !compatible_base(record) {
+                                return None;
+                            }
+                        }
+                        Format::Hevc(boxes.find(b"hvcC")?.to_vec())
                     }
                     b"avc1" => Format::Avc(Boxes::parse(sd.get(94..)?)?.find(b"avcC")?.to_vec()),
                     b"rle " => Format::Rle(short(sd, 90)? as i32),
-                    b"jpeg" => Format::Jpeg,
+                    b"jpeg" | b"mjpa" => Format::Jpeg,
+                    b"apcn" | b"apch" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => {
+                        extra::format("prores", &[])?
+                    }
+                    b"cvid" => extra::format("cinepak", &[])?,
+                    b"SVQ1" => extra::format("svq1", &[])?,
+                    b"s263" => extra::format("h263", &[])?,
+                    b"png " | b"yuvs" | b"2vuy" => extra::fourcc(codec, &[])?,
+                    b"mp4v" => {
+                        let es = Boxes::parse(sd.get(94..)?)?.find(b"esds")?;
+                        let data = packet_audio::descriptor(es.get(4..)?, 3)?;
+                        let cfg = packet_audio::descriptor(data.get(3..)?, 4)?;
+                        if cfg.first() != Some(&0x20) {
+                            return None;
+                        }
+                        extra::format("mpeg4video", packet_audio::descriptor(cfg.get(13..)?, 5)?)?
+                    }
                     _ => return None,
                 };
                 for (i, m) in [65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30]
                     .into_iter()
                     .enumerate()
                 {
-                    if be(tk, 40 + 4 * i)? != m {
+                    if be(tk, matrix + 4 * i)? != m {
                         return None;
                     }
                 }
@@ -403,8 +562,13 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
                     aspect *= be(p, 0)? as f64 / be(p, 4)? as f64
                 }
                 let mut index = entries(&st, scale, mdat, None)?;
-                if matches!(codec, b"avc1" | b"hvc1" | b"hev1") {
-                    presentation(&st, &mut index, delay)?;
+                if matches!(codec, b"avc1" | b"hvc1" | b"hev1" | b"dvhe" | b"dvh1") {
+                    presentation(
+                        &st,
+                        &mut index,
+                        delay,
+                        matches!(codec, b"hvc1" | b"hev1" | b"dvhe" | b"dvh1"),
+                    )?;
                 }
                 if index.end != length {
                     return None;
@@ -418,6 +582,7 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
                     }
                     index.end = index.end.checked_add(leading_gap)?;
                 }
+                account(&index)?;
                 video = Some((
                     Spec {
                         w,
@@ -429,12 +594,88 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
                 ))
             }
             b"soun" if choices.labels.len() < 24 => {
-                if !matches!(codec, b"mp4a" | b"Opus" | b"sowt" | b"twos") {
+                if !matches!(
+                    codec,
+                    b"mp4a"
+                        | b"Opus"
+                        | b"sowt"
+                        | b"twos"
+                        | b"ac-3"
+                        | b"ec-3"
+                        | b"ac-4"
+                        | b"alac"
+                        | b"fLaC"
+                ) {
                     continue;
                 }
                 let spec = (|| {
                     if st.find(b"ctts").is_some() {
                         return None;
+                    }
+                    if matches!(codec, b"ac-3" | b"ec-3" | b"ac-4" | b"alac" | b"fLaC") {
+                        let mut index = entries(&st, scale, mdat, None)?;
+                        if index.end != length
+                            || delay >= audio_end
+                            || index.entries.last()?.tick >= audio_end
+                        {
+                            return None;
+                        }
+                        index.end = audio_end;
+                        if codec == b"ac-4" && delay == 0 {
+                            let first = index.entries.first()?;
+                            if first.size > 131072 {
+                                return None;
+                            }
+                            let pkt = region(f, first.offset, first.size as u64)?;
+                            let (_, hz, _) = ac4::info(&pkt)?;
+                            if hz != scale {
+                                return None;
+                            }
+                            return Some((
+                                index,
+                                2,
+                                Sound::Dolby(ac3::AudioDecoder::new(ac3::Codec::Ac4, 0)),
+                            ));
+                        }
+                        if matches!(codec, b"ac-3" | b"ec-3")
+                            && matches!(scale, 32000 | 44100 | 48000)
+                            && delay <= 1536
+                        {
+                            return Some((
+                                index,
+                                2,
+                                Sound::Dolby(ac3::AudioDecoder::new(
+                                    if codec == b"ac-3" {
+                                        ac3::Codec::Ac3
+                                    } else {
+                                        ac3::Codec::Enhanced
+                                    },
+                                    delay,
+                                )),
+                            ));
+                        }
+                        let offset = match short(sd, 24)? {
+                            0 => 44,
+                            1 => 60,
+                            _ => return None,
+                        };
+                        let boxes = Boxes::parse(sd.get(offset..)?)?;
+                        let (decoder, ch) = if codec == b"alac" {
+                            let config = boxes
+                                .find(b"alac")
+                                .or_else(|| boxes.group(b"wave")?.find(b"alac"))?;
+                            packet_audio::DecoderState::alac(config.get(4..)?, scale, delay)?
+                        } else if codec == b"fLaC" && delay == 0 {
+                            let mut flac = b"fLaC".to_vec();
+                            flac.extend_from_slice(boxes.find(b"dfLa")?.get(4..)?);
+                            if let Some((reader, ch)) = lossless::Reader::deep_flac(&flac, scale) {
+                                return Some((index, ch, Sound::Lossless(reader)));
+                            }
+                            packet_audio::DecoderState::flac(&flac, scale)?
+                        } else {
+                            return None;
+                        };
+                        return Some((index, ch, Sound::Packet(decoder)));
                     }
                     if audio_end != length && codec != b"mp4a" {
                         return None;
@@ -467,7 +708,12 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
                     }
                     if codec == b"mp4a" && short(sd, 24)? == 0 {
                         let extra = Boxes::parse(sd.get(44..)?)?;
-                        let (aac, ch) = aac::Aac::open(extra.find(b"esds")?, scale, delay)?;
+                        let (aac, ch) = packet_audio::DecoderState::open(
+                            extra.find(b"esds")?,
+                            scale,
+                            delay,
+                            short(sd, 32)?,
+                        )?;
                         let mut index = entries(&st, scale, mdat, None)?;
                         if index.end != length
                             || delay >= audio_end
@@ -476,7 +722,7 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
                             return None;
                         }
                         index.end = audio_end;
-                        return Some((index, ch, Sound::Aac(aac)));
+                        return Some((index, ch, Sound::Packet(aac)));
                     }
                     if delay != 0
                         || !matches!(codec, b"sowt" | b"twos")
@@ -494,14 +740,33 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
                     if index.end != length {
                         return None;
                     }
-                    Some((index, ch as u8, Sound::Pcm(codec == b"twos")))
+                    Some((
+                        index,
+                        ch as u8,
+                        Sound::Pcm(packed::Kind::Integer(2, codec == b"twos")),
+                    ))
                 })();
                 if let Some(x) = spec {
-                    choices.add(
-                        &mut audio,
-                        x,
-                        format!("{lang} · {}", String::from_utf8_lossy(codec)),
-                    )
+                    account(&x.0)?;
+                    let name = match codec {
+                        b"ec-3" => {
+                            let joc =
+                                x.0.entries
+                                    .first()
+                                    .filter(|e| e.size <= 131072)
+                                    .and_then(|e| region(f, e.offset, e.size as u64))
+                                    .is_some_and(|data| ac3::signals_joc(&data));
+                            if joc {
+                                "Dolby Atmos · DD+ JOC".into()
+                            } else {
+                                "Dolby Digital Plus".into()
+                            }
+                        }
+                        b"ac-3" => "Dolby Digital".into(),
+                        b"ac-4" => "Dolby AC-4".into(),
+                        _ => String::from_utf8_lossy(codec),
+                    };
+                    choices.add(&mut audio, x, format!("{lang} · {name}"))
                 } else if matches!(codec, b"sowt" | b"twos")
                     || (codec == b"mp4a" && short(sd, 32)? <= 2 && audio.is_none())
                 {
@@ -520,20 +785,25 @@ pub(super) fn parse(f: &mut (impl Read + Seek), len: u64) -> Option<Layout> {
     })
 }
 
-fn timed_text(
-    f: &mut (impl Read + Seek),
-    md: &Boxes,
-    scale: u32,
-    mdat: (u64, u64),
-) -> Option<std::ffi::CString> {
+fn text_index(md: &Boxes, scale: u32, mdat: (u64, u64)) -> Option<Index> {
     let st = md.group(b"minf")?.group(b"stbl")?;
     if st.find(b"stsd")?.get(12..16)? != b"tx3g" {
         return None;
     }
-    let idx = entries(&st, scale, mdat, None)?;
+    entries(&st, scale, mdat, None)
+}
+pub(super) fn timed_text(
+    f: &mut File,
+    idx: &Index,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<std::ffi::CString> {
+    let scale = idx.scale;
     let mut cues = vec![];
     let mut total = 0usize;
     for (i, e) in idx.entries.iter().enumerate() {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         if e.size <= 2 {
             continue;
         }
@@ -551,4 +821,40 @@ fn timed_text(
         ));
     }
     crate::captions::embedded(b"tx3g", &[], cues, 0)
+}
+
+#[test]
+fn signed_composition_offsets() {
+    let mut index = Index {
+        scale: 30,
+        ..Default::default()
+    };
+    for i in 0..3 {
+        index.add(i, 1, 1, i == 0).unwrap();
+    }
+    let mut ctts: Vec<u8> = [0x0100_0000u32, 3, 1, 0, 1, 1, 1, u32::MAX]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    assert!(presentation(&Boxes(vec![(*b"ctts", &ctts)]), &mut index, 0, false).is_some());
+    assert_eq!(index.composition, [0, 2, 1]);
+    ctts[0] = 2;
+    assert!(presentation(&Boxes(vec![(*b"ctts", &ctts)]), &mut index, 0, false).is_none());
+    ctts[0] = 1;
+    ctts[12..16].fill(255);
+    assert!(presentation(&Boxes(vec![(*b"ctts", &ctts)]), &mut index, 0, false).is_none());
+}
+
+fn compatible_base(dv: &[u8]) -> bool {
+    dv.len() >= 5
+        && dv[3] & 1 == 1
+        && matches!(dv[2] >> 1, 7 | 8)
+        && matches!(dv[4] >> 4, 1 | 2 | 4 | 6)
+}
+#[test]
+fn vision_base_profiles() {
+    assert!(compatible_base(&[1, 0, 16, 5, 16]));
+    assert!(!compatible_base(&[1, 0, 10, 5, 0]));
+    assert!(!compatible_base(&[1, 0, 16, 4, 16]));
+    assert!(!compatible_base(&[1, 0, 16, 5]));
 }

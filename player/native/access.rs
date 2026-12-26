@@ -5,6 +5,7 @@ use super::avc;
 use super::Index;
 pub(super) struct Annex {
     header: Vec<u8>,
+    config: Vec<u8>,
     length: usize,
 }
 impl Annex {
@@ -32,6 +33,7 @@ impl Annex {
         }
         Some(Self {
             header,
+            config: config.to_vec(),
             length: (config[4] & 3) as usize + 1,
         })
     }
@@ -40,7 +42,7 @@ impl Annex {
         if key {
             out.extend_from_slice(&self.header);
         }
-        avc::visit_nals(data, self.length, key, |nal| {
+        avc::visit_nals(data, self.length, key, &self.config, |nal| {
             out.extend_from_slice(&[0, 0, 0, 1]);
             out.extend_from_slice(nal);
         })
@@ -73,7 +75,14 @@ mod tests {
         a.packet(&[0, 0, 0, 1, 65, 0, 0, 0, 1, 65], false, &mut bytes)
             .unwrap();
         assert_eq!(bytes, [0, 0, 0, 1, 65, 0, 0, 0, 1, 65]);
+        a.packet(
+            &[0, 0, 0, 2, 103, 1, 0, 0, 0, 2, 104, 2, 0, 0, 0, 1, 101],
+            true,
+            &mut bytes,
+        )
+        .unwrap();
         for bad in [
+            &[0, 0, 0, 2, 103, 9, 0, 0, 0, 1, 101][..],
             &[0, 0, 0, 2, 101][..],
             &[0, 0, 0, 1, 65],
             &[0, 0, 0, 1, 103],

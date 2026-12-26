@@ -7,8 +7,9 @@ pub(super) fn parse(file: &mut File, len: u64) -> Option<Layout> {
         return None;
     }
     let codec = match &head[8..12] {
-        b"VP90" => web::Codec::Vp9,
-        b"AV01" => web::Codec::Av1,
+        b"VP90" => Format::Web(web::Codec::Vp9),
+        b"VP80" => extra::format("vp8", &[])?,
+        b"AV01" => Format::Web(web::Codec::Av1),
         _ => return None,
     };
     let w = u16::from_le_bytes(head[12..14].try_into().ok()?) as i32;
@@ -44,7 +45,12 @@ pub(super) fn parse(file: &mut File, len: u64) -> Option<Layout> {
             offset: pos,
             tick,
             size,
-            key: pos == 44,
+            key: pos == 44
+                || matches!(&codec, Format::Extra(_)) && {
+                    let mut typ = [0];
+                    at(file, pos, &mut typ)?;
+                    typ[0] & 1 == 0
+                },
         });
         pos = pos.checked_add(size as u64)?;
         if pos > len {
@@ -65,7 +71,7 @@ pub(super) fn parse(file: &mut File, len: u64) -> Option<Layout> {
             w,
             h,
             aspect: w as f64 / h as f64,
-            format: Format::Web(codec),
+            format: codec,
         },
         index,
         audio: None,

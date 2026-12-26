@@ -1,15 +1,15 @@
-Wanned View 7.0.0 • Windows x64
+Wanned View 8.0.0 • Windows x64
 
 Start in the source root with Python 3.12+, Rust 1.100.1 (including the
 x86_64-pc-windows-gnu standard library), MinGW-w64 GCC with windres and NSIS 3.
 Use a short writable path. The Python helper verifies and extracts Cargo
 archives and the SDL2 import library into target. Cargo builds with --frozen.
-The offline archive WannedView-7.0.0-Source.zip includes the dependency
+The offline archive WannedView-8.0.0-Source.zip includes the dependency
 archives and runtime helpers. Git clones and GitHub-generated source
 snapshots omit these binaries. Before building a clone, run once
     python3 Build/restore.py
 or supply the downloaded release archive locally
-    python3 Build/restore.py /path/to/WannedView-7.0.0-Source.zip
+    python3 Build/restore.py /path/to/WannedView-8.0.0-Source.zip
 On Windows use python in place of python3. This restores only files
 listed in third-party/SHA256SUMS and Build/runtime.sha256. No network
 is needed when using the complete offline source archive.
@@ -106,8 +106,8 @@ of reference pictures, display textures and codec working storage.
 
 At 24 fps through UHD, software AV1 uses up to 4 workers and 2 frame
 contexts. The ready queue targets 240 ms and a 60 MiB budget (24 MiB
-under memory pressure). The minimum is two pictures. GPU presentation
-uses three NV12 slots. Hardware tests require the actual Windows driver.
+under memory pressure). The minimum is two pictures. The video queue varies with codec and resolution.
+8K VP9 and AV1 use two readback buffers. HEVC also accounts for frame reordering. Hardware tests require the actual Windows driver.
 
 Preview 22 counts every positive post-present delay in late_frames and
 reports its maximum as max_delay_ms. over_1ms and over_33ms are subsets.
@@ -123,3 +123,22 @@ and actual clock start are separate metrics.
 If the scaled queue repeatedly falls to half capacity, the AV1 worker can enable a
 second frame context at a sync sample with a new sequence header and no
 pending output. Additional decoding capacity then takes priority over RAM.
+
+Windows x64 tests for the 8.0 release
+    python Build/offline.py
+    powershell -File Build/Player-msvc.ps1 -Test
+
+For additional fixtures, use the executable reported by cargo test --lib
+--release --no-run in player. Add bundle/Media to PATH. Supply this path
+as TEST_EXE to the commands below. For IMAGE_EXE use the binary built by
+cargo build --release --example bench at project root. FFmpeg and ffprobe
+are used only to make fixtures and compare outputs.
+
+    python Build/test-large.py TEST_EXE --eight-k
+    python Build/compare-video.py TEST_EXE clip.mp4 --rounds 3 --csv video.csv
+    python Build/compare-media.py --player TEST_EXE --image IMAGE_EXE --csv media.csv clip.wav image.png
+    python Build/compare-media.py --seek --player TEST_EXE --csv seek.csv clip.mp4
+
+Omit --eight-k to test four-hour timelines without a Vulkan device. The
+8K comparison needs hardware video support and 5 GB of temporary space.
+See RELEASE-8-RU.md for scope, measured results and known restrictions.

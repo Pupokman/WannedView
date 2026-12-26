@@ -182,8 +182,7 @@ pub(crate) fn anti_collapse(
                 );
                 let hypothesis = if injected_blocks > 0 { "H3" } else { "H2" };
             }
-            if trace_this_packet && (injected_blocks > 0 || i >= 18) {
-            }
+            if trace_this_packet && (injected_blocks > 0 || i >= 18) {}
         }
     }
 }
@@ -714,10 +713,8 @@ fn quant_band_stereo_decode(
         *remaining_bits,
         disable_inv,
     );
-    if trace_this_packet && (band_idx == 12 || band_idx >= 18) {
-    }
-    if trace_this_packet && band_idx >= 9 {
-    }
+    if trace_this_packet && (band_idx == 12 || band_idx >= 18) {}
+    if trace_this_packet && band_idx >= 9 {}
     let fill_mid = transform_fill_for_quant(fill, blocks_orig, recombine, time_divide);
     let fill_side_seed = if blocks_orig >= 32 {
         0
@@ -824,8 +821,7 @@ fn quant_band_stereo_decode(
 
     let mut mbits = 0.max(b.min((b - delta) / 2));
     let mut sbits = b - mbits;
-    if trace_this_packet && band_idx >= 9 {
-    }
+    if trace_this_packet && band_idx >= 9 {}
     *remaining_bits -= qalloc;
     let mut rebalance = *remaining_bits;
     let cm = if mbits >= sbits {
@@ -960,12 +956,10 @@ fn quant_partition_mono(
         } else {
             x[0] = 1.0;
         }
-        if trace_this_packet && band_idx == 0 {
-        }
+        if trace_this_packet && band_idx == 0 {}
         return 1;
     }
-    if trace_this_packet && (band_idx == 12 || band_idx >= 18) {
-    }
+    if trace_this_packet && (band_idx == 12 || band_idx >= 18) {}
     let cache_row = ((lm + 1) as usize)
         .saturating_mul(mode.nb_ebands)
         .saturating_add(band_idx);
@@ -1034,8 +1028,7 @@ fn quant_partition_mono(
                 dec.tell_frac()
             );
         }
-        if trace_this_packet && (band_idx == 12 || band_idx >= 18) {
-        }
+        if trace_this_packet && (band_idx == 12 || band_idx >= 18) {}
         let next_lowband2 = lowband.map(|lb| if lb.len() > n { &lb[n..] } else { &lb[0..0] });
         let mut rebalance = *remaining_bits;
         if mbits >= sbits {
@@ -1130,8 +1123,7 @@ fn quant_partition_mono(
         curr_bits = rate::pulses2bits(mode, band_idx, lm, q);
         *remaining_bits -= curr_bits;
     }
-    if trace_this_packet && (band_idx == 12 || band_idx >= 18) {
-    }
+    if trace_this_packet && (band_idx == 12 || band_idx >= 18) {}
     if q != 0 {
         let k = rate::get_pulses(q);
         if packet_idx == 6 && band_idx == 8 {
@@ -1608,6 +1600,7 @@ pub(crate) fn quant_all_bands_stereo(
     let mut dual_stereo_on = dual_stereo != 0;
     let mut norm_hist_x = vec![0.0f32; x.len()];
     let mut norm_hist_y = vec![0.0f32; y.len()];
+    let mut mid_hist = Vec::with_capacity(176);
 
     for i in start..end {
         let tell = dec.tell_frac() as i32;
@@ -1732,8 +1725,7 @@ pub(crate) fn quant_all_bands_stereo(
             let src_start = norm_offset + eff;
             (src_start, src_start + n)
         });
-        if trace_this_packet {
-        }
+        if trace_this_packet {}
         let (_x_before, x_after) = x.split_at_mut(band_start);
         let (_y_before, y_after) = y.split_at_mut(band_start);
 
@@ -1843,9 +1835,9 @@ pub(crate) fn quant_all_bands_stereo(
             }
             (cmx, cmy)
         } else {
-            let mut mid_hist = vec![0.0f32; n];
-            if trace_this_packet && (i == 12 || i >= 18) {
-            }
+            mid_hist.clear();
+            mid_hist.resize(n, 0.0f32);
+            if trace_this_packet && (i == 12 || i >= 18) {}
             let cm = quant_band_stereo_decode(
                 mode,
                 &mut x_after[..n],
@@ -1870,8 +1862,7 @@ pub(crate) fn quant_all_bands_stereo(
                 trace_this_packet,
                 packet_idx,
             );
-            if trace_this_packet && (i == 12 || i >= 18) {
-            }
+            if trace_this_packet && (i == 12 || i >= 18) {}
             if i + 1 < end {
                 norm_hist_x[band_start..band_start + n].copy_from_slice(&mid_hist);
             }

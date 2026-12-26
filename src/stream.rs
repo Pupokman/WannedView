@@ -3,6 +3,11 @@ use std::io::BufReader;
 pub fn load_frame(i: &Item, thumb: bool) -> Res<Pic> {
     if i.entry.is_none() && i.path.metadata()?.len() <= 384 << 20 {
         match ext(&i.path).as_str() {
+            "bmp" => {
+                if let Ok(p) = scan_bmp::file(i, &|| false) {
+                    return Ok(p);
+                }
+            }
             "png" => {
                 if let Ok(p) = rows(i, thumb) {
                     return Ok(p);
@@ -64,6 +69,13 @@ fn rows(i: &Item, thumb: bool) -> Res<Pic> {
     scan(i, thumb, (0, 0), &|| false)
 }
 fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) -> Res<Pic> {
+    if i.path.metadata()?.len() <= 16 << 20 {
+        let packed = i.data()?;
+        if cancel(){return Err("cancelled".into())}
+        if let Some(mut r) = scan_png::Rows::new(&packed) {
+            return picture(r.w, r.h, r.channels, &mut r, thumb, target, cancel);
+        }
+    }
     let mut d = png::Decoder::new(BufReader::new(fs::File::open(&i.path)?));
     d.set_ignore_text_chunk(true);
     d.set_ignore_iccp_chunk(true);
@@ -81,7 +93,29 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
     {
         return Err("fallback".into());
     }
-    let n = c.samples();
+    picture(w, h, c.samples(), &mut r, thumb, target, cancel)
+}
+pub(super) trait Scanlines {
+    fn row(&mut self) -> Res<&[u8]>;
+    fn end(&mut self) -> Res<()>;
+}
+impl<R: std::io::BufRead + std::io::Seek> Scanlines for png::Reader<R> {
+    fn row(&mut self) -> Res<&[u8]> {
+        Ok(self.next_row()?.ok_or("PNG row")?.data())
+    }
+    fn end(&mut self) -> Res<()> {
+        Ok(self.finish()?)
+    }
+}
+pub(super) fn picture(
+    w: u32,
+    h: u32,
+    n: usize,
+    r: &mut impl Scanlines,
+    thumb: bool,
+    target: (u32, u32),
+    cancel: &dyn Fn() -> bool,
+) -> Res<Pic> {
     let k = if thumb {
         w.div_ceil(640).max(h.div_ceil(400))
     } else {
@@ -100,17 +134,52 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
     };
     let (u, v) = (w.div_ceil(k), h.div_ceil(k));
     let mut out = RgbaImage::new(u, v);
+    if k == 2 && n == 4 && w % 2 == 0 && h % 2 == 0 {
+        let mut first = vec![0; w as usize * 4];
+        for (y, dst) in out.as_mut().chunks_exact_mut(u as usize * 4).enumerate() {
+            if y % 16 == 0 && cancel() {
+                return Err("cancelled".into());
+            }
+            first.copy_from_slice(r.row()?);
+            let second = r.row()?;
+            for ((a, b), p) in first
+                .chunks_exact(8)
+                .zip(second.chunks_exact(8))
+                .zip(dst.chunks_exact_mut(4))
+            {
+                let (s, t, u, v) = (a[3] as u32, a[7] as u32, b[3] as u32, b[7] as u32);
+                let sum = s + t + u + v;
+                if sum == 1020 {
+                    for j in 0..3 {
+                        p[j] = ((a[j] as u16 + a[j + 4] as u16 + b[j] as u16 + b[j + 4] as u16 + 2)
+                            >> 2) as u8;
+                    }
+                } else if sum > 0 {
+                    for j in 0..3 {
+                        let x = a[j] as u32 * s
+                            + a[j + 4] as u32 * t
+                            + b[j] as u32 * u
+                            + b[j + 4] as u32 * v;
+                        p[j] = ((x + sum / 2) / sum) as u8;
+                    }
+                }
+                p[3] = ((sum + 2) / 4) as u8;
+            }
+        }
+        r.end()?;
+        return Ok(finish(out));
+    }
     if k == 2 && n == 3 && w % 2 == 0 && h % 2 == 0 {
         let mut first = vec![0; w as usize * 3];
         for (y, dst) in out.as_mut().chunks_exact_mut(u as usize * 4).enumerate() {
             if y % 16 == 0 && cancel() {
                 return Err("cancelled".into());
             }
-            first.copy_from_slice(r.next_row()?.ok_or("row")?.data());
-            let second = r.next_row()?.ok_or("row")?;
+            first.copy_from_slice(r.row()?);
+            let second = r.row()?;
             for ((a, b), p) in first
                 .chunks_exact(6)
-                .zip(second.data().chunks_exact(6))
+                .zip(second.chunks_exact(6))
                 .zip(dst.chunks_exact_mut(4))
             {
                 for j in 0..3 {
@@ -120,7 +189,7 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
                 p[3] = 255
             }
         }
-        r.finish()?;
+        r.end()?;
         return Ok(finish(out));
     }
     if k > 1 && n == 3 {
@@ -132,8 +201,8 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
                 if offset % 16 == 0 && cancel() {
                     return Err("cancelled".into());
                 }
-                let row = r.next_row()?.ok_or("row")?;
-                for (sum, pixels) in acc.iter_mut().zip(row.data().chunks(k as usize * 3)) {
+                let row = r.row()?;
+                for (sum, pixels) in acc.iter_mut().zip(row.chunks(k as usize * 3)) {
                     for p in pixels.chunks_exact(3) {
                         sum[0] += p[0] as u32;
                         sum[1] += p[1] as u32;
@@ -150,7 +219,7 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
                 *sum = [0; 3]
             }
         }
-        r.finish()?;
+        r.end()?;
         return Ok(finish(out));
     }
     let mut sums = vec![[0u64; 5]; if k == 1 { 0 } else { u as usize }];
@@ -158,17 +227,14 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
         if y % 32 == 0 && cancel() {
             return Err("cancelled".into());
         }
-        let row = r.next_row()?.ok_or("row")?;
-        let src = row.data();
+        let row = r.row()?;
+        let src = row;
         let dst = &mut out.as_mut()[((y / k) * u * 4) as usize..][..u as usize * 4];
         if k == 1 {
             if n == 4 {
                 dst.copy_from_slice(src)
             } else {
-                for (a, p) in dst.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
-                    a[..3].copy_from_slice(p);
-                    a[3] = 255;
-                }
+                rgb_row(src, dst)
             }
         } else {
             for (s, part) in sums.iter_mut().zip(src.chunks(k as usize * n)) {
@@ -192,7 +258,7 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
             }
         }
     }
-    r.finish()?;
+    r.end()?;
     Ok(finish(out))
 }
 pub(super) fn wbmp(data: &[u8]) -> Res<Pic> {
@@ -243,7 +309,11 @@ pub fn display(i: &Item, target: (u32, u32), cancel: impl Fn() -> bool) -> Res<P
     }
     if i.entry.is_none() && i.path.metadata()?.len() <= 384 << 20 {
         let e = ext(&i.path);
-        if e == "png" {
+        if e == "bmp" {
+            if let Ok(p) = scan_bmp::file(i, &cancel) {
+                return Ok(p);
+            }
+        } else if e == "png" {
             if let Ok(p) = scan(i, false, target, &cancel) {
                 return Ok(p);
             }
@@ -263,11 +333,9 @@ pub fn display(i: &Item, target: (u32, u32), cancel: impl Fn() -> bool) -> Res<P
                     } else {
                         2
                     };
-                    scaled(
-                        i,
-                        w.div_ceil(k).min(65535) as u16,
-                        h.div_ceil(k).min(65535) as u16,
-                    )
+                    let x = w.div_ceil(k) as u16;
+                    let y = h.div_ceil(k) as u16;
+                    direct_jpeg::file(i, Some((x, y))).or_else(|_| scaled(i, x, y))
                 } else {
                     return load_frame(i, false);
                 };

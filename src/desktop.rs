@@ -1084,7 +1084,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
 20=>{self.cache.clear();actions::clear_thumbs()},
 21..=24|40..=248=>{self.tool(id);if self.tools.strip&&matches!(id,44|45|48..=54|78..=80|96|156|182..=185){self.page(self.index);self.tools.gallery=false}},
 25=>if let(Some(i),Some(s))=(self.item(),&self.shown){let(w,y)=s.native_dims();popup(h,&format!("{}\n{} × {} px\n{}\n{}",i.name(),w,y,i.path.display(),metadata(i)))},
-30=>popup(h,HELP),31=>popup(h,"Wanned View   /   7.0.0\n\nФото, видео и музыка\nWindows x64   ·   Rust\n\nWanned   ·   GPL v3"),_=>{}
+30=>popup(h,HELP),31=>popup(h,"Wanned View   /   8.0.0\n\nФото, видео и музыка\nWindows x64   ·   Rust\n\nWanned   ·   GPL v3"),_=>{}
 }
         if matches!(id,46|89|97|116|143..=147|188|189|191|195..=197|211..=226) {
             self.tools.persist()

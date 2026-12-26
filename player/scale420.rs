@@ -21,6 +21,50 @@ impl Scaler {
     pub fn plane(&mut self, src: &[u8], w: usize, h: usize, dw: usize, dh: usize) -> Option<&[u8]> {
         self.pitched(src, w, h, w, dw, dh)
     }
+    // Select a component from interleaved UV, or the high byte of P010.
+    // Only fetch the pairs needed at display resolution. No full 8K
+    // intermediate or per-frame deinterleave buffer is needed.
+    pub(crate) fn component<const STEP: usize>(
+        &mut self,
+        src: &[u8],
+        byte: usize,
+        w: usize,
+        h: usize,
+        dw: usize,
+        dh: usize,
+    ) -> Option<&[u8]> {
+        if !matches!(STEP, 2 | 4)
+            || byte >= STEP
+            || !(2..=8192).contains(&w)
+            || !(2..=8192).contains(&h)
+            || !(1..=w).contains(&dw)
+            || !(1..=h).contains(&dh)
+            || src.len() != w * h * STEP
+        {
+            return None;
+        }
+        if self.shape != (w, dw) {
+            self.map.clear();
+            self.map.extend((0..dw).map(|i| axis(i, w, dw)));
+            #[cfg(target_arch = "x86_64")]
+            self.blocks.clear();
+            self.shape = (w, dw);
+        }
+        self.data.resize(dw * dh, 0);
+        let pitch = w * STEP;
+        for (j, out) in self.data.chunks_exact_mut(dw).enumerate() {
+            let (y, b) = axis(j, h, dh);
+            let top = &src[y * pitch..(y + 1) * pitch];
+            let bottom = &src[(y + 1) * pitch..(y + 2) * pitch];
+            for (pixel, &(x, a)) in out.iter_mut().zip(&self.map) {
+                let i = x * STEP + byte;
+                let t = u32::from(top[i]) * (256 - a) + u32::from(top[i + STEP]) * a;
+                let u = u32::from(bottom[i]) * (256 - a) + u32::from(bottom[i + STEP]) * a;
+                *pixel = ((t * (256 - b) + u * b + 32768) >> 16) as u8;
+            }
+        }
+        Some(&self.data)
+    }
     // Padding is part of the row stride, never of the sampled image.
     pub(crate) fn pitched(
         &mut self,
@@ -346,4 +390,42 @@ fn padded_rows_match_packed() {
         .pitched(&padded[..padded.len() - 1], w, h, pitch, 32, 16)
         .is_none());
     assert!(x.pitched(&padded, w, h, usize::MAX, 32, 16).is_none());
+}
+
+#[test]
+fn interleaved_matches_planar() {
+    let mut s = Scaler::default();
+    let mut p = Scaler::default();
+    for (w, h, dw, dh) in [
+        (3840, 2160, 480, 270),
+        (64, 32, 16, 8),
+        (52, 34, 26, 17),
+        (26, 20, 19, 17),
+        (2, 2, 1, 1),
+    ] {
+        let raw: Vec<u8> = (0..w * h * 4)
+            .map(|i| ((i * 13 + i / 9) % 256) as u8)
+            .collect();
+        for ch in [1, 3] {
+            let planar: Vec<u8> = raw.chunks_exact(4).map(|v| v[ch]).collect();
+            assert_eq!(
+                s.component::<4>(&raw, ch, w, h, dw, dh),
+                p.plane(&planar, w, h, dw, dh)
+            );
+            assert_eq!(
+                s.plane(&planar, w, h, dw, dh),
+                p.plane(&planar, w, h, dw, dh)
+            );
+        }
+        let uv = &raw[..2 * w * h];
+        for ch in [0, 1] {
+            let planar: Vec<u8> = uv.chunks_exact(2).map(|v| v[ch]).collect();
+            assert_eq!(
+                s.component::<2>(uv, ch, w, h, dw, dh),
+                p.plane(&planar, w, h, dw, dh)
+            );
+        }
+        assert!(s.component::<2>(uv, 2, w, h, dw, dh).is_none());
+        assert!(s.component::<2>(&uv[1..], 1, w, h, dw, dh).is_none());
+    }
 }

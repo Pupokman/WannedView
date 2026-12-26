@@ -62,6 +62,16 @@ fn snapshot(v: &Track) -> Vec<u8> {
     let Track::Video(v) = v else { unreachable!() };
     match v.pixels() {
         Pixels::Yuv(y, u, v) => [y, u, v].concat(),
+        Pixels::Pitched(planes) => {
+            let mut pixels = Vec::new();
+            for (i, (data, pitch)) in planes.into_iter().enumerate() {
+                let width = v.w as usize >> usize::from(i != 0);
+                for row in data.chunks_exact(pitch) {
+                    pixels.extend_from_slice(&row[..width]);
+                }
+            }
+            pixels
+        }
         Pixels::Rle(data, _) | Pixels::Jpeg(data) => data.to_vec(),
         Pixels::Bitmap(data, b, pitch) => data
             .chunks_exact(pitch)
@@ -536,7 +546,7 @@ fn compare_large_13() {
 #[test]
 fn vulkan_profile_limits() {
     use gpu_video::profiles::*;
-    assert_eq!(PROFILES.iter().filter(|p| p.playable()).count(), 3);
+    assert_eq!(PROFILES.iter().filter(|p| p.playable()).count(), 9);
     for profile in PROFILES {
         let c = Limits {
             profile,
@@ -549,7 +559,7 @@ fn vulkan_profile_limits() {
         assert!(!c.fits(1920, 1088, 5));
         assert!(!c.fits(4096, 2160, 1));
         assert!(!c.fits(32, 64, 1));
-        if !profile.playable() {
+        if !profile.avc() {
             assert!(open(profile, 1920, 1088, 3).is_none());
         }
     }
@@ -565,7 +575,7 @@ fn vulkan_probe() {
     eprintln!("Vulkan inventory {list:?}");
     if list
         .iter()
-        .all(|(_, profiles)| profiles.iter().all(|p| !p.profile.playable()))
+        .all(|(_, profiles)| profiles.iter().all(|p| !p.profile.avc()))
     {
         let path = std::path::PathBuf::from(std::env::var_os("WV_CONTROL_CLIP").unwrap());
         let mut v = open(&path).unwrap().0;
@@ -887,5 +897,483 @@ fn check_hevc_20() {
         };
         assert_eq!(v.index.entries.len(), 144);
         assert_eq!(hash(&input), hash(&dst));
+    }
+}
+
+// Decode and hand NV12 to a CPU consumer, without the presentation clock.
+// Do not allow a software fallback to produce a misleading score.
+#[test]
+#[ignore = "WV_INPUT points to a local AVC clip, requires Vulkan Video"]
+fn vulkan_throughput() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let started = std::time::Instant::now();
+    let mut video = open(&path).unwrap().0;
+    assert!(video.try_vulkan(), "No Vulkan AVC device");
+    let count = video.index.entries.len();
+    let mut first = 0.0;
+    let mut pts = 0.;
+    let mut elapsed = Vec::new();
+    let mut reference = std::env::var_os("WV_NV12").map(|path| File::open(path).unwrap());
+    let mut scratch = vec![];
+    for i in 0..count {
+        let before = std::time::Instant::now();
+        assert_eq!(video.read(&mut pts), Some(1));
+        assert_eq!(pts, video.index.seconds(video.index.entries[i].tick));
+        let frame = video
+            .vk
+            .as_mut()
+            .and_then(|vk| vk.current.take())
+            .unwrap_or_else(|| panic!("Vulkan fallback at frame {i}"));
+        if i == 0 {
+            first = started.elapsed().as_secs_f64();
+        }
+        if let Some(f) = reference.as_mut() {
+            scratch.resize(frame.frame.len(), 0);
+            f.read_exact(&mut scratch).unwrap();
+            assert!(scratch[..] == frame.frame[..], "NV12 mismatch at {i}");
+        }
+        std::hint::black_box(&frame.frame[..]);
+        elapsed.push(before.elapsed());
+    }
+    assert_eq!(video.read(&mut pts), Some(0));
+    if let Some(f) = reference.as_mut() {
+        assert_eq!(f.read(&mut [0]).unwrap(), 0);
+    }
+    let secs = started.elapsed().as_secs_f64();
+    elapsed.sort_unstable();
+    eprintln!(
+        "frames={count} first_ms={:.3} total_ms={:.3} fps={:.2} p95_ms={:.3}",
+        first * 1000.,
+        secs * 1000.,
+        count as f64 / secs,
+        elapsed[count * 95 / 100].as_secs_f64() * 1000.
+    );
+}
+
+#[test]
+#[ignore = "WV_INPUT points to a VP9 or AV1 clip, WV_YUV to its reference I420"]
+fn check_visible_planes() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let mut file = File::open(std::env::var_os("WV_YUV").unwrap()).unwrap();
+    let mut video = open(&path).unwrap().0;
+    video.allow_pitched();
+    let mut frame = vec![0; (video.w * video.h) as usize * 3 / 2];
+    let mut track = Track::Video(video);
+    let mut pts = 0.;
+    let mut count = 0;
+    loop {
+        match track.read(&mut pts) {
+            0 => break,
+            1 => (),
+            _ => panic!("decode failed at {count}"),
+        }
+        file.read_exact(&mut frame).unwrap();
+        assert!(snapshot(&track) == frame, "YUV mismatch at {count}");
+        count += 1;
+    }
+    assert!(count > 0);
+    assert_eq!(file.read(&mut [0]).unwrap(), 0);
+    eprintln!("verified_frames={count}");
+}
+
+#[test]
+#[ignore = "WV_INPUT points to VP9/AV1/HEVC, WV_NV12 optionally supplies NV12 or raw P010"]
+fn vulkan_web() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let mut v = open(&path).unwrap().0;
+    assert!(v.try_vulkan(), "web video Vulkan initialization failed");
+    let mut reference = std::env::var_os("WV_NV12").map(|p| File::open(p).unwrap());
+    let mut expected = vec![];
+    let mut pts = 0.;
+    let n = v.index.entries.len();
+    for i in 0..n {
+        assert_eq!(v.read(&mut pts), Some(1));
+        assert_eq!(pts, v.index.seconds(v.index.entries[i].tick));
+        let frame = v
+            .vkweb
+            .as_ref()
+            .and_then(|s| s.frame())
+            .unwrap_or_else(|| panic!("fallback at {i}"));
+        if let Some(f) = &mut reference {
+            expected.resize(frame.len(), 0);
+            f.read_exact(&mut expected).unwrap();
+            if let Some(pos) = expected.iter().zip(frame).position(|(a, b)| a != b) {
+                panic!(
+                    "frame {i} pixel {pos} got {} expected {} differences {}",
+                    frame[pos],
+                    expected[pos],
+                    expected.iter().zip(frame).filter(|(a, b)| a != b).count()
+                );
+            }
+        }
+        std::hint::black_box(frame);
+    }
+    assert_eq!(v.read(&mut pts), Some(0));
+    if let Some(mut f) = reference {
+        use std::io::{Seek, SeekFrom};
+        assert_eq!(f.read(&mut [0]).unwrap(), 0);
+        let mut track = Track::Video(v);
+        for offset in [n * 2 / 3, n / 4, 0] {
+            let t = track.index().seconds(track.index().entries[offset].tick);
+            track.seek(t);
+            let Track::Video(ref mut v) = track else {
+                unreachable!()
+            };
+            f.seek(SeekFrom::Start((v.next * expected.len()) as u64))
+                .unwrap();
+            for _ in 0..(n - v.next).min(12) {
+                assert_eq!(v.read(&mut pts), Some(1));
+                let frame = v.vkweb.as_ref().unwrap().frame().unwrap();
+                f.read_exact(&mut expected).unwrap();
+                assert!(frame == expected, "seek mismatch");
+            }
+        }
+    }
+    eprintln!("frames={n}");
+}
+
+#[test]
+#[ignore = "Requires WV_INPUT and WV_NV12 with a 1080p test clip"]
+fn web_software_recovery() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let mut v = open(&path).unwrap().0;
+    let mut file = File::open(std::env::var_os("WV_NV12").unwrap()).unwrap();
+    let mut pts = 0.;
+    assert!(v.try_vulkan());
+    let size = (v.w * v.h) as usize;
+    let mut expected = vec![0; size * 3 / 2];
+    let mut track = Track::Video(v);
+    for i in 0..16 {
+        // Simulate a decoder discontinuity in the middle of a GOP.
+        if i == 10 {
+            let Track::Video(v) = &mut track else {
+                unreachable!()
+            };
+            v.vkweb.as_mut().unwrap().seek(0, 0).unwrap();
+        }
+        assert_eq!(track.read(&mut pts), 1);
+        file.read_exact(&mut expected).unwrap();
+        if i >= 10 {
+            let Track::Video(v) = &track else {
+                unreachable!()
+            };
+            assert!(v.vkweb.is_none());
+            assert_eq!(pts, v.index.seconds(v.index.entries[i].tick));
+            let data = snapshot(&track);
+            assert!(data[..size] == expected[..size]);
+            for (k, pair) in expected[size..].chunks_exact(2).enumerate() {
+                assert_eq!(pair, [data[size + k], data[size + size / 4 + k]]);
+            }
+        }
+    }
+}
+
+#[test]
+fn matroska_lossless_audio_and_seek() {
+    let temp = Scratch::new("mkv-sound");
+    for codec in ["flac", "pcm_s16le", "pcm_s16be"] {
+        let path = temp.clip(&format!("{codec}.mkv"), "libx264", "yuv420p", codec);
+        let reference = expected(&path, &["-vn", "-f", "s16le"]);
+        let mut track = Track::Audio(open(&path).unwrap().1.expect(codec));
+        let mut pts = 0.;
+        for pos in [0usize, 42613, 1249] {
+            track.seek(pos as f64 / 48000.);
+            let mut cursor = pos * 4;
+            while track.read(&mut pts) == 1 {
+                assert!((pts - cursor as f64 / 192000.).abs() < 1e-6);
+                let Track::Audio(a) = &mut track else {
+                    unreachable!()
+                };
+                let block = a.samples(100);
+                assert!(
+                    block == &reference[cursor..cursor + block.len()],
+                    "{codec} at {cursor}"
+                );
+                cursor += block.len();
+            }
+            assert_eq!(cursor, reference.len());
+        }
+    }
+}
+
+#[test]
+#[ignore = "local Matroska with three AC-3 tracks"]
+fn film_sound_tracks() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let (_, a, mut tracks) = open_tracks(&path).unwrap();
+    assert_eq!(tracks.audio.len(), 3);
+    assert_eq!(tracks.subtitles.len(), 3);
+    tracks.audio[0] = a;
+    for (i, a) in tracks.audio.into_iter().enumerate() {
+        let mut track = Track::Audio(a.unwrap());
+        let mut pts = 0.;
+        let mut count = 0;
+        let mut peak = 0;
+        for t in [0., 10.15, 210.1, 1001.3, 2640.4] {
+            track.seek(t);
+            for j in 0..100 {
+                assert_eq!(track.read(&mut pts), 1, "{i} {t} {j}");
+                if j == 0 {
+                    assert!((pts - t).abs() < 0.0001);
+                }
+                let Track::Audio(ref a) = track else {
+                    unreachable!()
+                };
+                assert_eq!(a.channels, 2);
+                for s in a.buf.chunks_exact(2) {
+                    peak = peak.max(i16::from_le_bytes([s[0], s[1]]).unsigned_abs());
+                }
+                count += 1;
+            }
+        }
+        eprintln!("{} {count} blocks, peak={peak}", tracks.labels[i]);
+        assert!(peak > 100);
+    }
+}
+
+#[test]
+#[ignore = "WV_INPUT Vulkan seek latency. WV_NV12 optionally checks each result"]
+fn measure_seek() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let mut reference = std::env::var_os("WV_NV12").map(|p| File::open(p).unwrap());
+    let mut v = open(&path).unwrap().0;
+    assert!(v.try_vulkan());
+    let mut track = Track::Video(v);
+    let count = track.index().entries.len();
+    let mut elapsed = Vec::new();
+    let mut scratch = vec![];
+    for pct in [0, 87, 39, 68, 24, 91, 17, 51, 78, 30, 59, 12, 94] {
+        let n = (count - 3) * pct / 100;
+        let t = track.index().seconds(track.index().entries[n].tick);
+        let start = std::time::Instant::now();
+        track.seek_playback(t);
+        let Track::Video(v) = &mut track else {
+            unreachable!()
+        };
+        let mut pts = 0.;
+        while v.next < n {
+            assert_eq!(v.read(&mut pts), Some(1));
+        }
+        assert_eq!(v.next, n);
+        for i in n..=n + 2 {
+            assert_eq!(v.read(&mut pts), Some(1));
+            let frame = v
+                .vkweb
+                .as_ref()
+                .and_then(|s| s.frame())
+                .or_else(|| Some(&v.vk.as_ref()?.current.as_ref()?.frame[..]))
+                .expect("Vulkan");
+            assert_eq!(pts, v.index.seconds(v.index.entries[i].tick));
+            if i == n && pct != 0 {
+                elapsed.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            if let Some(f) = &mut reference {
+                scratch.resize(frame.len(), 0);
+                f.seek(SeekFrom::Start((i * frame.len()) as u64)).unwrap();
+                f.read_exact(&mut scratch).unwrap();
+                assert!(scratch == frame, "seek pixel mismatch at {i}");
+            }
+        }
+    }
+    elapsed.sort_by(f64::total_cmp);
+    eprintln!(
+        "seeks={} median_ms={:.3} total_ms={:.3}",
+        elapsed.len(),
+        (elapsed[5] + elapsed[6]) / 2.,
+        elapsed.iter().sum::<f64>()
+    );
+}
+
+#[test]
+#[ignore = "WV_INPUT video fixture, WV_DUMP path for raw I420/RGBA or PCM output"]
+fn extra_fixture() {
+    use std::io::Write;
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let (v, a) = open(&path).expect("container");
+    let sound = std::env::var_os("WV_SOUND").is_some();
+    let mut track = if sound {
+        let mut a = a.expect("audio track");
+        if let Ok(ch) = std::env::var("WV_SPEAKERS") {
+            a.set_output(ch.parse().unwrap());
+        }
+        Track::Audio(a)
+    } else {
+        Track::Video(v)
+    };
+    let mut dst = File::create(std::env::var_os("WV_DUMP").unwrap()).unwrap();
+    let target: Option<f64> = std::env::var("WV_AT").ok().map(|v| v.parse().unwrap());
+    if let Some(t) = target {
+        track.seek(t);
+    }
+    let mut k = 0;
+    let mut pts = 0.;
+    loop {
+        let result = track.read(&mut pts);
+        if result == 0 {
+            break;
+        }
+        assert_eq!(result, 1, "read after {k} at {pts}");
+        if target.is_some_and(|t| pts + 0.0001 < t) {
+            continue;
+        }
+        match &mut track {
+            Track::Video(v) => match v.pixels() {
+                Pixels::Pitched(p) => {
+                    for (i, (plane, stride)) in p.into_iter().enumerate() {
+                        let scale = if i == 0 { 1 } else { 2 };
+                        for row in plane.chunks_exact(stride).take(v.h as usize / scale) {
+                            dst.write_all(&row[..v.w as usize / scale]).unwrap();
+                        }
+                    }
+                }
+                Pixels::Yuv(y, u, v) => {
+                    for p in [y, u, v] {
+                        dst.write_all(p).unwrap()
+                    }
+                }
+                Pixels::Jpeg(p) => dst.write_all(p).unwrap(),
+                _ => panic!("unexpected pixel format"),
+            },
+            Track::Audio(a) => dst.write_all(a.samples(100)).unwrap(),
+        }
+        k += 1;
+        if target.is_some() && !sound {
+            break;
+        }
+    }
+    eprintln!("format={:?}", track.name());
+    assert!(k > 0);
+}
+
+#[test]
+#[ignore = "WV_INPUT and optional WV_FULL_SCAN for local track audit"]
+fn track_audit() {
+    let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let full = std::env::var_os("WV_FULL_SCAN").is_some();
+    let start = std::time::Instant::now();
+    let (v, a, mut s) = open_mode(&path, !full).expect("container");
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    let mut v = v;
+    let hardware = std::env::var_os("WV_TEST_VK").is_some() && v.try_vulkan();
+    let mut vt = Track::Video(v);
+    let mut pts = 0.;
+    let mut ok = 0;
+    eprintln!("accelerated={hardware}");
+    let audit_end = full && std::env::var_os("WV_NEAR_END").is_some();
+    let points = |duration: f64| {
+        let mut times = vec![0., if full { duration * 0.55 } else { 3.0 }];
+        if audit_end {
+            times.push((duration - 1.).max(0.));
+        }
+        times
+    };
+    if audit_end {
+        eprintln!(
+            "duration={} frames={}",
+            vt.duration(),
+            vt.index().entries.len()
+        );
+    }
+    for seek in points(vt.duration()) {
+        if seek > 0. {
+            vt.seek(seek)
+        }
+        for _ in 0..600 {
+            if vt.read(&mut pts) != 1 {
+                break;
+            }
+            if pts + 0.001 >= seek {
+                if let Track::Video(v) = &vt {
+                    if let Some(vk) = &v.vk {
+                        assert!(vk.current.is_some())
+                    } else if let Some(web) = &v.vkweb {
+                        assert!(web.frame().is_some())
+                    } else {
+                        assert!(!hardware, "Vulkan fallback");
+                        assert!(!snapshot(&vt).is_empty());
+                    }
+                }
+                ok += 1;
+                break;
+            }
+        }
+    }
+    let mut sounds = 0;
+    if a.is_some() {
+        s.audio[0] = a;
+    }
+    for (i, slot) in std::mem::take(&mut s.audio).into_iter().enumerate() {
+        let mut at = Track::Audio(slot.unwrap());
+        let mut good = true;
+        for pos in points(at.duration()) {
+            if pos > 0. {
+                at.seek(pos)
+            }
+            for _ in 0..4 {
+                if at.read(&mut pts) != 1 {
+                    good = false;
+                    break;
+                }
+                let Track::Audio(a) = &mut at else {
+                    unreachable!()
+                };
+                if a.samples(100).is_empty() {
+                    good = false;
+                    break;
+                }
+            }
+        }
+        if good {
+            sounds += 1
+        } else {
+            eprintln!("bad track {i} {}", s.labels[i])
+        }
+    }
+    if std::env::var_os("WV_CHECK_TEXT").is_some() {
+        let mut subs = std::mem::take(&mut s.subtitles);
+        while s.text.is_some() {
+            s.poll_text(&mut subs);
+            std::thread::sleep(std::time::Duration::from_millis(5))
+        }
+        s.subtitles = subs;
+    }
+    eprintln!(
+        "AUDIT {ok} {} {sounds} {} {ms:.2}",
+        s.labels.len(),
+        s.subtitles.len()
+    );
+    assert_eq!(
+        (ok, sounds),
+        (if audit_end { 3 } else { 2 }, s.labels.len())
+    );
+}
+
+#[test]
+fn lossless_and_vp8_indexed() {
+    let tmp = Scratch::new("extended-codecs");
+    for video in ["libvpx", "ffv1"] {
+        let path = tmp.clip(&format!("{video}.mkv"), video, "yuv420p", "pcm_s24le");
+        let reference = expected(&path, &["-an", "-pix_fmt", "yuv420p", "-f", "rawvideo"]);
+        let (v, a) = open(&path).unwrap();
+        let mut track = Track::Video(v);
+        let mut pts = 0.;
+        let mut got = Vec::new();
+        while track.read(&mut pts) == 1 {
+            got.extend_from_slice(&snapshot(&track))
+        }
+        assert!(got == reference, "{video}");
+        track.seek(0.6);
+        loop {
+            assert_eq!(track.read(&mut pts), 1);
+            if pts >= 0.6 {
+                break;
+            }
+        }
+        let frame = snapshot(&track);
+        assert!(frame == reference[15 * frame.len()..16 * frame.len()]);
+        let mut audio = Track::Audio(a.unwrap());
+        audio.seek(0.25);
+        assert_eq!(audio.read(&mut pts), 1);
+        assert!((pts - 0.25).abs() < 1e-6);
     }
 }

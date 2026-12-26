@@ -5,14 +5,13 @@
 //! Current scope is a decoder-oriented path for 48 kHz / 20 ms (`LM=3`), with
 //! explicit overlap/window processing kept close to libopus flow.
 
-use crate::celt::kiss_fft::{KissFft, flat_fft_forward};
+use crate::celt::kiss_fft::mdct_fft;
 
 /// Backward MDCT helper for CELT decode path.
 #[derive(Debug, Clone)]
 pub(crate) struct MdctBackward {
     n: usize,
     overlap: usize,
-    fft: KissFft,
     trig: Vec<f32>,
 }
 
@@ -29,12 +28,7 @@ impl MdctBackward {
             let phase = 2.0_f64 * core::f64::consts::PI * (j as f64 + 0.125_f64) / n as f64;
             trig.push(phase.cos() as f32);
         }
-        Self {
-            n,
-            overlap,
-            fft: KissFft::new(n / 4),
-            trig,
-        }
+        Self { n, overlap, trig }
     }
 
     /// Return configured MDCT size.
@@ -50,7 +44,7 @@ impl MdctBackward {
     /// Params: none.
     /// Returns: complex FFT size `N/4`.
     pub fn fft_len(&self) -> usize {
-        self.fft.len()
+        self.n / 4
     }
 
     /// Run `clt_mdct_backward`-style transform.
@@ -76,237 +70,8 @@ impl MdctBackward {
             return Err("mdct backward window length mismatch");
         }
 
-
-        let trace_fft = false;
-        if trace_fft {
-            debug_trace!(
-                "mdct input[0]={:.6} input[{}]={:.6} trig[0]={:.6} trig[{}]={:.6}",
-                input[0],
-                n2 - 1,
-                input[n2 - 1],
-                self.trig[0],
-                n4,
-                self.trig[n4]
-            );
-            debug_trace!("backward: self.n={} n4={}", self.n, n4);
-            if self.n == 1920 && self.trig.len() >= 960 {
-                debug_trace!(
-                    "trig[0]={:.8} trig[1]={:.8} trig[479]={:.8}",
-                    self.trig[0],
-                    self.trig[1],
-                    self.trig[479]
-                );
-                debug_trace!(
-                    "trig[480]={:.8} trig[481]={:.8} trig[959]={:.8}",
-                    self.trig[480],
-                    self.trig[481],
-                    self.trig[959]
-                );
-                debug_trace!(
-                    "TRIG CHECK: [1]={:.8} [239]={:.8} [240]={:.8} [479]={:.8}",
-                    self.trig[1],
-                    self.trig[239],
-                    self.trig[240],
-                    self.trig[479]
-                );
-            }
-        }
-        // Flat interleaved buffer: [re0, im0, re1, im1, ...]
-        let mut f2 = vec![0.0f32; n2];
-        let t = &self.trig;
-        let impulse_mode =
-            input.first().copied() == Some(1.0) && input.iter().skip(1).all(|&v| v == 0.0);
-        for i in 0..n4 {
-            let xp1 = input[2 * i];
-            let xp2 = input[n2 - 1 - 2 * i];
-            // Match libopus clt_mdct_backward pre-rotation for float path.
-            let yr = xp2 * t[i] + xp1 * t[n4 + i];
-            let yi = xp1 * t[i] - xp2 * t[n4 + i];
-            // Swap slots like libopus FFT-vs-IFFT trick.
-            f2[2 * i] = yi;
-            f2[2 * i + 1] = yr;
-        }
-        if impulse_mode && f2.len() >= 8 {
-            debug_trace!(
-                "IMPULSE f2[0..8]: {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
-                f2[0],
-                f2[1],
-                f2[2],
-                f2[3],
-                f2[4],
-                f2[5],
-                f2[6],
-                f2[7]
-            );
-            if self.n == 1920 {
-                debug_trace!(
-                    "R PRE-FFT[0..8]: {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
-                    f2[0],
-                    f2[1],
-                    f2[2],
-                    f2[3],
-                    f2[4],
-                    f2[5],
-                    f2[6],
-                    f2[7]
-                );
-            }
-        }
-        if trace_fft && self.n == 1920 && f2.len() >= 4 {
-            debug_trace!(
-                "f2[0..4]: {:.6} {:.6} {:.6} {:.6}",
-                f2[0],
-                f2[1],
-                f2[2],
-                f2[3]
-            );
-        }
-        if n == 1920 && n4 >= 2 {
-            let mut sum_re = 0.0f32;
-            let mut sum_im = 0.0f32;
-            for i in 0..n4 {
-                sum_re += f2[2 * i];
-                sum_im += f2[2 * i + 1];
-            }
-            debug_trace!(
-                "MDCT1920 fft_in[0..2]: ({:.6},{:.6}) ({:.6},{:.6})",
-                f2[0],
-                f2[1],
-                f2[2],
-                f2[3]
-            );
-            debug_trace!("MDCT1920 fft_in sum: ({:.6},{:.6})", sum_re, sum_im);
-        }
-
-        let mut f2_out = vec![0.0f32; n2];
-        flat_fft_forward(&f2, &mut f2_out, n4);
-        if impulse_mode && f2_out.len() >= 8 {
-            debug_trace!(
-                "IMPULSE f2_out[0..8]: {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
-                f2_out[0],
-                f2_out[1],
-                f2_out[2],
-                f2_out[3],
-                f2_out[4],
-                f2_out[5],
-                f2_out[6],
-                f2_out[7]
-            );
-        }
-        if trace_fft && self.n == 1920 && f2_out.len() >= 4 {
-            debug_trace!(
-                "f2_out[0..4]: {:.6} {:.6} {:.6} {:.6}",
-                f2_out[0],
-                f2_out[1],
-                f2_out[2],
-                f2_out[3]
-            );
-            debug_trace!("f2_out[0..2]: {:.6} {:.6}", f2_out[0], f2_out[1]);
-            debug_trace!("f2_out[958..960]: {:.6} {:.6}", f2_out[958], f2_out[959]);
-            debug_trace!(
-                "post i=0: re={:.6} im={:.6} t0={:.6} t480={:.6}",
-                f2_out[0],
-                f2_out[959],
-                self.trig[0],
-                self.trig[480]
-            );
-            let sum_re: f64 = (0..n4).map(|j| f2[2 * j] as f64).sum();
-            let sum_im: f64 = (0..n4).map(|j| f2[2 * j + 1] as f64).sum();
-            debug_trace!(
-                "VERIFY FFT: input_sum=({:.6},{:.6}) output[0]=({:.6},{:.6})",
-                sum_re,
-                sum_im,
-                f2_out[0],
-                f2_out[1]
-            );
-            debug_trace!(
-                "f2_out[last2]: ({:.6},{:.6})",
-                f2_out[n2 - 2],
-                f2_out[n2 - 1]
-            );
-        }
-        if n == 1920 && n4 >= 2 {
-            debug_trace!(
-                "MDCT1920 fft_out[0..2]: ({:.6},{:.6}) ({:.6},{:.6})",
-                f2_out[0],
-                f2_out[1],
-                f2_out[2],
-                f2_out[3]
-            );
-        }
-
-        let ov2 = overlap >> 1;
-        out[ov2..ov2 + n2].copy_from_slice(&f2_out[..n2]);
-        let mut p0 = ov2;
-        let mut p1 = ov2 + n2 - 2;
-        for i in 0..((n4 + 1) >> 1) {
-            if trace_fft && self.n == 1920 && i == 0 {
-                debug_trace!("[RUST] POST i=0: p0={} p1={}", p0, p1);
-                debug_trace!(
-                    "[RUST]   read: out[{}]={:.6} out[{}]={:.6}",
-                    p0,
-                    out[p0],
-                    p0 + 1,
-                    out[p0 + 1]
-                );
-                debug_trace!(
-                    "[RUST]   read: out[{}]={:.6} out[{}]={:.6}",
-                    p1,
-                    out[p1],
-                    p1 + 1,
-                    out[p1 + 1]
-                );
-                debug_trace!(
-                    "[RUST]   trig: t[0]={:.8} t[480]={:.8} t[479]={:.8} t[959]={:.8}",
-                    self.trig[0],
-                    self.trig[480],
-                    self.trig[479],
-                    self.trig[959]
-                );
-            }
-            // We swap real/imag in reads because we use FFT instead of IFFT.
-            let re = out[p0 + 1];
-            let im = out[p0];
-            let t0 = t[i];
-            let t1 = t[n4 + i];
-            let yr = re * t0 + im * t1;
-            let yi = re * t1 - im * t0;
-
-            // Read yp1 from the original buffer state, like libopus.
-            let re2 = out[p1 + 1];
-            let im2 = out[p1];
-            out[p0] = yr;
-            out[p1 + 1] = yi;
-
-            let t2 = t[n4 - i - 1];
-            let t3 = t[n2 - i - 1];
-            let yr2 = re2 * t2 + im2 * t3;
-            let yi2 = re2 * t3 - im2 * t2;
-            out[p1] = yr2;
-            out[p0 + 1] = yi2;
-            if trace_fft && self.n == 1920 && i == 0 {
-                debug_trace!(
-                    "[RUST]   write: out[60]={:.6} out[1019]={:.6} out[1018]={:.6} out[61]={:.6}",
-                    out[60],
-                    out[1019],
-                    out[1018],
-                    out[61]
-                );
-            }
-
-            p0 += 2;
-            p1 -= 2;
-        }
-        if trace_fft && self.n == 1920 && out.len() >= 64 {
-            debug_trace!(
-                "post-rot out[60..64]: {:.6} {:.6} {:.6} {:.6}",
-                out[60],
-                out[61],
-                out[62],
-                out[63]
-            );
-        }
-
+        let start = overlap / 2;
+        mdct_fft(input, &self.trig, &mut out[start..start + n2], n4);
         for i in 0..(overlap / 2) {
             let x1 = out[overlap - 1 - i];
             let x2 = out[i];

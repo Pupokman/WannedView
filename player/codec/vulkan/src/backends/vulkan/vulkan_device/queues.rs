@@ -107,6 +107,7 @@ impl Queue {
 }
 
 pub(crate) struct Queues {
+    pub(crate) inline_copy: bool,
     pub(crate) transfer: Queue,
     #[cfg_attr(not(feature = "transcoder"), allow(dead_code))]
     pub(crate) compute: Queue,
@@ -123,6 +124,7 @@ pub(crate) struct QueueIndex<'a> {
 }
 
 pub(crate) struct QueueIndices<'a> {
+    pub(crate) inline_copy: bool,
     pub(crate) transfer: QueueIndex<'a>,
     pub(crate) compute: QueueIndex<'a>,
     pub(crate) h264_decode: Option<QueueIndex<'a>>,
