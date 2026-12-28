@@ -69,8 +69,26 @@ pub fn layout(w: i32, h: i32, dpi: i32, home: bool) -> Vec<Slot> {
     slots
 }
 pub fn ridge() -> image::RgbaImage {
-    let tree =
-        resvg::usvg::Tree::from_data(include_bytes!("ridge.svg"), &Default::default()).unwrap();
+    ridge_on([17, 20, 25])
+}
+pub fn ridge_on([r, g, b]: [u8; 3]) -> image::RgbaImage {
+    // Blend the top of the sky into the window without tinting the mountains.
+    let svg = include_str!("ridge.svg").replacen("#111419", &format!("#{r:02x}{g:02x}{b:02x}"), 1);
+    // Keep the sky light on light panels instead of fading through black.
+    let svg = if r as u32 * 3 + g as u32 * 6 + b as u32 > 1520 {
+        svg.replace("#152636", "#c1d9ef")
+            .replace("#205865", "#91bad9")
+            .replace("#284557", "#7298bc")
+            .replace("#112736", "#3d628f")
+            .replace("#437080", "#a1c1df")
+            .replace("#173342", "#416995")
+            .replace("#152838", "#355881")
+            .replace("#0c121d", "#233d66")
+            .replace("#0c131d", "#20375a")
+    } else {
+        svg
+    };
+    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &Default::default()).unwrap();
     let size = tree.size().to_int_size();
     let mut pix = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
     resvg::render(&tree, Default::default(), &mut pix.as_mut());

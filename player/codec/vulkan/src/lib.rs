@@ -45,3 +45,5 @@ pub use exports::*;
 compile_error!("gpu-video can be only compiled on platforms supported by vulkan or video toolbox.");
 #[cfg(vulkan)]
 pub mod profiles;
+#[cfg(vulkan)]
+pub mod avc;

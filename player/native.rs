@@ -52,7 +52,7 @@ pub(crate) mod preview;
 #[path = "native/schedule.rs"]
 mod schedule;
 #[path = "native/vkweb/mod.rs"]
-mod vkweb;
+pub(crate) mod vkweb;
 #[path = "native/vulkan.rs"]
 mod vulkan;
 #[path = "native/web.rs"]
@@ -673,15 +673,31 @@ impl Track {
                     while i > 0 && !v.index.entries[i].key {
                         i -= 1
                     }
-                    match &mut v.decoder {
-                        Decoder::Web(d) => {
-                            d.reset();
-                            if let Some(stream) = &mut v.vkweb {
-                                if attempt(|| stream.seek(i, output_from)).is_none() {
-                                    v.vkweb = None;
-                                }
-                            }
+                    // Seeking ahead inside the current prediction chain needs
+                    // neither a new decoder nor a replay of completed pictures.
+                    // A cancelled thumbnail request can have a later cutoff,
+                    // in which case advance_output refuses and we rewind.
+                    if output_from != 0
+                        && i <= v.next
+                        && v.index
+                            .entries
+                            .get(v.next)
+                            .is_some_and(|e| e.tick <= output_from)
+                        && (v
+                            .vkweb
+                            .as_mut()
+                            .is_some_and(|s| s.advance_output(output_from))
+                            || v.vk.as_mut().is_some_and(|s| s.advance_output(output_from)))
+                    {
+                        return;
+                    }
+                    if let Some(stream) = &mut v.vkweb {
+                        if attempt(|| stream.seek(i, output_from)).is_none() {
+                            v.vkweb = None;
                         }
+                    }
+                    match &mut v.decoder {
+                        Decoder::Web(d) => d.reset(),
                         Decoder::Rle(d) => d.reset(),
                         Decoder::Extra(d) => d.reset(i),
                         Decoder::Avc(d) => {
@@ -747,15 +763,33 @@ fn attempt<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
         .flatten()
 }
 impl Video {
+    // Pick the fallback matrix from the source, never the scaled window
+    // or thumbnail dimensions. Code 2 means unspecified in the bitstream.
+    pub(crate) fn color(&self) -> (bool, u32) {
+        let (full, matrix) = match &self.decoder {
+            Decoder::Avc(d) => d.color,
+            _ => self.vkweb.as_ref().map_or((false, 2), |s| s.color()),
+        };
+        let matrix = match matrix {
+            2 if self.h <= 576 => 6,
+            2 => 1,
+            m => m,
+        };
+        (full, matrix)
+    }
     pub(crate) fn allow_pitched(&mut self) {
         if let Decoder::Web(d) = &mut self.decoder {
             d.pitched = true;
         }
     }
     pub(crate) fn try_vulkan(&mut self) -> bool {
+        self.vulkan_output(false)
+    }
+    pub(crate) fn vulkan_output(&mut self, local: bool) -> bool {
         if let Decoder::Web(d) = &self.decoder {
             self.vkweb = attempt(|| {
                 vkweb::Stream::open(
+                    local,
                     d.codec,
                     d.hevc.as_ref(),
                     self.w,
@@ -771,6 +805,19 @@ impl Video {
         let Decoder::Avc(d) = &self.decoder else {
             return false;
         };
+        if local {
+            self.vkweb = attempt(|| {
+                vkweb::Stream::avc(
+                    d.config()?,
+                    self.w as u32,
+                    self.h as u32,
+                    &self.index,
+                    d.color,
+                )
+            })
+            .map(Box::new);
+            return self.vkweb.is_some();
+        }
         self.vk = attempt(|| vulkan::Stream::avc(d.config()?, self.w as u32, self.h as u32));
         self.vk.is_some()
     }
@@ -794,6 +841,7 @@ impl Video {
         mut present: impl FnMut(Pixels<'_>) -> bool,
     ) -> Option<()> {
         self.vk = None;
+        self.vkweb = None;
         #[cfg(windows)]
         {
             self.gpu = None;
@@ -957,6 +1005,18 @@ impl Video {
             return Some(0);
         };
         if let Decoder::Avc(d) = &mut self.decoder {
+            if let Some(vk) = &mut self.vkweb {
+                if attempt(|| vk.read(&mut self.file, &self.index, self.next, &mut self.packet))
+                    .is_none()
+                {
+                    #[cfg(test)]
+                    eprintln!("AVC device frame failed at {}", self.next);
+                    self.recover(self.next, self.next + 1, |_| true)?;
+                }
+                *pts = self.index.seconds(e.tick);
+                self.next += 1;
+                return Some(1);
+            }
             if let Some(vk) = &mut self.vk {
                 if attempt(|| vk.read(&mut self.file, &self.index, self.next, &mut self.packet))
                     .is_none()

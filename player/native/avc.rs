@@ -51,6 +51,7 @@ impl Drop for Helper {
 
 pub(super) struct Avc {
     pub(super) config: Vec<u8>,
+    pub(super) color: (bool, u32),
     width: usize,
     height: usize,
     length: usize,
@@ -68,6 +69,7 @@ impl Avc {
         }
         let mut s = Self {
             config,
+            color: (false, 2),
             width: w as usize,
             height: h as usize,
             length: 0,
@@ -115,6 +117,7 @@ impl Avc {
             return None;
         }
         self.length = c.length_size;
+        self.color = (s.video_full_range_flag, s.matrix_coefficients.into());
         self.decoder = Decoder::new();
         for nal in c.sps_nals.iter().chain(&c.pps_nals) {
             self.decoder.decode_nal(nal).ok()?;

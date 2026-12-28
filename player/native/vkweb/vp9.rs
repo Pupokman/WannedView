@@ -104,7 +104,7 @@ impl Parser {
             },
         )
     }
-    pub(super) fn open(data: &[u8], w: u32, h: u32, depth: usize) -> Option<Gpu> {
+    pub(super) fn open(data: &[u8], w: u32, h: u32, depth: usize, local: bool) -> Option<Gpu> {
         let mut b = Bits(data, 0);
         if b.read(2)? != 2 || b.flag()? {
             return None;
@@ -118,7 +118,7 @@ impl Parser {
             return None;
         }
         // VP9 has no session parameters. The full header is validated before decode.
-        unsafe { Gpu::new(w, h, ten, None, None, depth) }
+        unsafe { Gpu::new(w, h, ten, super::gpu::Headers::Vp9, depth, local) }
             .map_err(|e| {
                 #[cfg(test)]
                 eprintln!("VP9 session {e:?}");

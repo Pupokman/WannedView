@@ -1,4 +1,53 @@
-use std::{ffi::CString, path::Path};
+use std::{
+    ffi::CString,
+    io::{self, Read},
+    path::Path,
+};
+
+const MAX_TEXT: usize = 8 << 20;
+
+/// An explicit BOM takes precedence over legacy fallback. WebVTT and M3U8
+/// always require UTF-8, including when their extension uses mixed case.
+pub(crate) fn read_text(path: &Path) -> io::Result<String> {
+    use encoding_rs::{Encoding, UTF_8, WINDOWS_1251};
+
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_TEXT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid text encoding");
+    if bytes.len() > MAX_TEXT {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "text too large"));
+    }
+    let legacy = path.extension().is_some_and(|ext| {
+        ["srt", "ass", "ssa", "m3u"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    });
+    let text = if let Some((encoding, skip)) = Encoding::for_bom(&bytes) {
+        if !legacy && encoding != UTF_8 {
+            return Err(invalid());
+        }
+        encoding
+            .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
+            .ok_or_else(invalid)?
+            .into_owned()
+    } else {
+        match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) if legacy => WINDOWS_1251
+                .decode_without_bom_handling_and_without_replacement(e.as_bytes())
+                .ok_or_else(invalid)?
+                .into_owned(),
+            Err(_) => return Err(invalid()),
+        }
+    };
+    if text.len() > MAX_TEXT || text.contains('\0') {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
 fn time(s: &str) -> Option<String> {
     let s = s.split_whitespace().next()?;
     let normalized = if s.matches(':').count() == 1 {
@@ -107,6 +156,36 @@ pub(crate) fn embedded(
     }
     CString::new(out).ok()
 }
+pub fn is_subtitle(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["srt", "vtt", "ssa", "ass"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
+}
+pub fn one(path: &Path) -> Option<(String, CString)> {
+    if !is_subtitle(path) || !path.is_file() {
+        return None;
+    }
+    let raw = read_text(path).ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let ext = path.extension()?;
+    let text = if ext.eq_ignore_ascii_case("srt") || ext.eq_ignore_ascii_case("vtt") {
+        let lines = convert(&raw);
+        if !lines.contains("Dialogue:") {
+            return None;
+        }
+        lines
+    } else {
+        raw
+    };
+    Some((
+        path.file_name()?.to_string_lossy().into_owned(),
+        CString::new(text).ok()?,
+    ))
+}
 pub fn external(path: &Path) -> Vec<(String, CString)> {
     let mut list = vec![];
     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -127,10 +206,13 @@ pub fn external(path: &Path) -> Vec<(String, CString)> {
             .flatten()
             .filter(|p| p.file_name().to_string_lossy().starts_with(&prefix))
             .map(|p| p.path())
+            .filter(|p| is_subtitle(p))
+            // On case-sensitive file systems a plain Movie.SRT may not
+            // have been found by the lower-case Movie.srt lookup above.
             .filter(|p| {
                 p.file_stem() != path.file_stem()
-                    && p.extension()
-                        .is_some_and(|e| matches!(e.to_str(), Some("srt" | "vtt" | "ass" | "ssa")))
+                    || p.extension()
+                        .is_some_and(|ext| !p.with_extension(ext.to_ascii_lowercase()).is_file())
             })
             .take(16)
             .collect();
@@ -143,20 +225,12 @@ pub fn external(path: &Path) -> Vec<(String, CString)> {
             continue;
         }
         let Ok(meta) = p.metadata() else { continue };
-        if meta.len() > 8 << 20 || meta.len() > budget {
+        if meta.len() > MAX_TEXT as u64 || meta.len() > budget {
             continue;
         }
         budget -= meta.len();
-        let Ok(raw) = std::fs::read_to_string(&p) else {
-            continue;
-        };
-        let text = if matches!(p.extension().and_then(|e| e.to_str()), Some("srt" | "vtt")) {
-            convert(raw.trim_start_matches('\u{feff}'))
-        } else {
-            raw
-        };
-        if let Ok(text) = CString::new(text) {
-            list.push((p.file_name().unwrap().to_string_lossy().into_owned(), text))
+        if let Some(track) = one(&p) {
+            list.push(track)
         }
     }
     list
@@ -184,4 +258,76 @@ fn russian() {
         convert("1\r\n00:00:01,250 --> 00:01:02,500\r\nПривет\r\nМир")
             .contains("0:00:01.25,0:01:02.50,Default,,0,0,0,,Привет\\NМир")
     )
+}
+
+#[test]
+fn external_text_encodings() -> io::Result<()> {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("wv-text-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let cp1251 = b"\xCF\xF0\xE8\xE2\xE5\xF2";
+    let utf16_le: Vec<_> = "\u{feff}Привет 🎬"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let utf16_be: Vec<_> = "\u{feff}Привет 🎬"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    for ext in ["SrT", "ASS", "SsA", "M3U", "VtT", "m3U8"] {
+        let path = dir.join("film").with_extension(ext);
+        for text in ["Привет", "\u{feff}Привет"] {
+            fs::write(&path, text)?;
+            assert_eq!(read_text(&path)?, "Привет");
+        }
+        for (bytes, expected) in [
+            (cp1251.as_slice(), "Привет"),
+            (utf16_le.as_slice(), "Привет 🎬"),
+            (utf16_be.as_slice(), "Привет 🎬"),
+        ] {
+            fs::write(&path, bytes)?;
+            if matches!(ext, "VtT" | "m3U8") {
+                assert_eq!(
+                    read_text(&path).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+            } else {
+                assert_eq!(read_text(&path)?, expected);
+            }
+        }
+        for bad in [
+            &b"abc\0def"[..],
+            b"\xef\xbb\xbf\xff",
+            b"\xff\xfeA",
+            b"\xff\xfe\x00\xd8",
+            b"\xfe\xff\x00\x00",
+        ] {
+            fs::write(&path, bad)?;
+            assert_eq!(
+                read_text(&path).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        fs::remove_file(path)?;
+    }
+    let srt = dir.join("film.SRT");
+    let ass = dir.join("film.ru.AsS");
+    fs::write(
+        &srt,
+        [b"1\n00:00:01,000 --> 00:00:03,000\n".as_slice(), cp1251].concat(),
+    )?;
+    fs::write(&ass, utf16_be)?;
+    let tracks = external(&dir.join("film.mkv"));
+    assert_eq!(tracks.len(), 2);
+    assert!(tracks
+        .iter()
+        .all(|(_, text)| text.to_str().unwrap().contains("Привет")));
+    fs::write(&srt, vec![b'x'; MAX_TEXT + 1])?;
+    assert_eq!(
+        read_text(&srt).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    fs::remove_file(srt)?;
+    fs::remove_file(ass)?;
+    fs::remove_dir(dir)
 }

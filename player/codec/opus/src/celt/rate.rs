@@ -1,7 +1,10 @@
 //! CELT bit allocation logic (`rate.c`) for decoder path.
 #![allow(clippy::too_many_arguments)]
 
-use crate::celt::modes::CeltMode;
+use crate::celt::{
+    NBANDS_48K_20MS,
+    modes::{CeltMode, mode48000_960_120},
+};
 use crate::entropy::EcDec;
 
 const BITRES: i32 = 3;
@@ -25,34 +28,97 @@ pub(crate) fn get_pulses(i: i32) -> i32 {
     }
 }
 
-/// Convert allocated bits to pseudo pulse index.
-///
-/// Params: `mode` CELT mode, `band` index, `lm` frame size log2, `bits` in BITRES units.
-/// Returns: pseudo pulse index used by `get_pulses`.
+// Every Opus frame uses the same 48 kHz CELT mode. Precompute the
+// inverse of its pulse costs once, sharing repeated entries across bands.
+// Index 257 also covers every budget above the largest (255+1) cost.
+const PULSE_ROWS: usize = 23;
+struct PulseLookup {
+    row: [u8; 5 * NBANDS_48K_20MS],
+    values: [[u8; 258]; PULSE_ROWS],
+}
+static LOOKUP: PulseLookup = {
+    let cache = mode48000_960_120().cache;
+    let mut table = PulseLookup {
+        row: [0; 5 * NBANDS_48K_20MS],
+        values: [[0; 258]; PULSE_ROWS],
+    };
+    let mut i = 0;
+    let mut count = 0;
+    while i < cache.index.len() {
+        if cache.index[i] >= 0 {
+            let mut prev = 0;
+            while prev < i && cache.index[prev] != cache.index[i] {
+                prev += 1;
+            }
+            if prev == i {
+                table.row[i] = count as u8;
+                let mut bits = 0;
+                while bits < 258 {
+                    table.values[count][bits] =
+                        pulse_search(cache.bits, cache.index[i] as usize, bits as i32) as u8;
+                    bits += 1;
+                }
+                count += 1;
+            } else {
+                table.row[i] = table.row[prev];
+            }
+        }
+        i += 1;
+    }
+    assert!(count == PULSE_ROWS);
+    table
+};
+
+#[inline]
 pub(crate) fn bits2pulses(mode: &CeltMode, band: usize, lm: i32, bits: i32) -> i32 {
-    let lm1 = (lm + 1).max(0) as usize;
-    let cache_base = mode.cache.index[lm1 * mode.nb_ebands + band] as usize;
-    let cache = &mode.cache.bits[cache_base..];
+    let row = LOOKUP.row[(lm + 1).max(0) as usize * mode.nb_ebands + band] as usize;
+    LOOKUP.values[row][bits.clamp(0, 257) as usize] as i32
+}
+
+const fn pulse_search(cache: &[u8], base: usize, bits: i32) -> i32 {
     let mut lo = 0i32;
-    let mut hi = cache[0] as i32;
+    let mut hi = cache[base] as i32;
     let target = bits - 1;
-    for _ in 0..LOG_MAX_PSEUDO {
+    let mut step = 0;
+    while step < LOG_MAX_PSEUDO {
         let mid = (lo + hi + 1) >> 1;
-        if cache[mid as usize] as i32 >= target {
+        if cache[base + mid as usize] as i32 >= target {
             hi = mid;
         } else {
             lo = mid;
         }
+        step += 1;
     }
     let lo_bits = if lo == 0 {
         -1
     } else {
-        cache[lo as usize] as i32
+        cache[base + lo as usize] as i32
     };
-    if target - lo_bits <= cache[hi as usize] as i32 - target {
+    if target - lo_bits <= cache[base + hi as usize] as i32 - target {
         lo
     } else {
         hi
+    }
+}
+
+#[test]
+fn inverse_pulse_costs_match_all_bands() {
+    let mode = mode48000_960_120();
+    for (i, &base) in mode.cache.index.iter().enumerate() {
+        if base < 0 {
+            continue;
+        }
+        for bits in 0..=300 {
+            assert_eq!(
+                bits2pulses(
+                    mode,
+                    i % mode.nb_ebands,
+                    (i / mode.nb_ebands) as i32 - 1,
+                    bits
+                ),
+                pulse_search(mode.cache.bits, base as usize, bits)
+            );
+        }
     }
 }
 
@@ -77,9 +143,9 @@ pub(crate) struct AllocationResult {
     pub intensity: i32,
     pub dual_stereo: i32,
     pub balance: i32,
-    pub pulses: Vec<i32>,
-    pub fine_quant: Vec<i32>,
-    pub fine_priority: Vec<i32>,
+    pub pulses: [i32; NBANDS_48K_20MS],
+    pub fine_quant: [i32; NBANDS_48K_20MS],
+    pub fine_priority: [i32; NBANDS_48K_20MS],
 }
 
 /// Initialize CELT per-band bit caps for given `LM` and channel count.
@@ -87,8 +153,8 @@ pub(crate) struct AllocationResult {
 /// Params: `mode` is CELT mode table, `lm` is frame size log ratio, `channels`
 /// is decode channel count.
 /// Returns: per-band cap values in BITRES units.
-pub(crate) fn init_caps(mode: &CeltMode, lm: usize, channels: usize) -> Vec<i32> {
-    let mut cap = vec![0i32; mode.nb_ebands];
+pub(crate) fn init_caps(mode: &CeltMode, lm: usize, channels: usize) -> [i32; NBANDS_48K_20MS] {
+    let mut cap = [0i32; NBANDS_48K_20MS];
     for (i, cap_i) in cap.iter_mut().enumerate() {
         let n = ((mode.e_bands[i + 1] - mode.e_bands[i]) as usize) << lm;
         let idx = mode.nb_ebands * (2 * lm + channels - 1) + i;
@@ -142,10 +208,10 @@ pub(crate) fn clt_compute_allocation(
     }
 
     let len = mode.nb_ebands;
-    let mut bits1 = vec![0i32; len];
-    let mut bits2 = vec![0i32; len];
-    let mut thresh = vec![0i32; len];
-    let mut trim_offset = vec![0i32; len];
+    let mut bits1 = [0i32; NBANDS_48K_20MS];
+    let mut bits2 = [0i32; NBANDS_48K_20MS];
+    let mut thresh = [0i32; NBANDS_48K_20MS];
+    let mut trim_offset = [0i32; NBANDS_48K_20MS];
     let c = channels as i32;
     for j in start..end {
         let band_n = (mode.e_bands[j + 1] - mode.e_bands[j]) as i32;
@@ -217,9 +283,9 @@ pub(crate) fn clt_compute_allocation(
         bits2[j] = bits2j;
     }
 
-    let mut pulses = vec![0i32; len];
-    let mut fine_quant = vec![0i32; len];
-    let mut fine_priority = vec![0i32; len];
+    let mut pulses = [0i32; NBANDS_48K_20MS];
+    let mut fine_quant = [0i32; NBANDS_48K_20MS];
+    let mut fine_priority = [0i32; NBANDS_48K_20MS];
     let mut intensity = 0i32;
     let mut dual_stereo = 0i32;
     let (coded_bands, balance) = interp_bits2pulses(

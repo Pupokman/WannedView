@@ -106,6 +106,8 @@ const EDIT: &[Entry] = &[
     (74, "Пакетный экспорт"),
 ];
 const COMP: &[Entry] = &[
+    (250, "До / После   Shift+B"),
+    (251, "Разница пикселей   Shift+D"),
     (199, "Режим назад   ["),
     (200, "Режим вперёд   ]"),
     (211, "Справа налево"),
@@ -125,6 +127,7 @@ const COMP: &[Entry] = &[
     (56, "Повторить"),
 ];
 const PREF: &[Entry] = &[
+    (249, "Цвета интерфейса   F12"),
     (234, "Запуск и профиль"),
     (235, "Файлы настроек"),
     (231, "Панели и фон"),
@@ -191,6 +194,7 @@ impl App {
                 (195, "Автоскрытие   F4"),
                 (196, "Стрелки на краях"),
                 (197, "Ограничить фон"),
+                (249, "Цвета интерфейса   F12"),
                 (215, "Цвет фона"),
                 (19, "Фон прозрачности"),
                 (189, "Лента   Ctrl G"),
@@ -365,13 +369,15 @@ impl App {
             .map_or(0, |v| v.id)
     }
     pub(super) unsafe fn bar(&self, d: HDC) {
+        let colors = theme::current();
         let controls = self.controls();
         let home = self.is_home();
         let u = |x| self.unit(x);
         if !home {
             if let (Some(a), Some(b)) = (controls.first(), controls.iter().rev().find(|b| !b.panel))
             {
-                for (pad, c) in [(7, 0x433932), (6, 0x29221d)] {
+                let edge = mix(colors.button, colors.text, 15);
+                for (pad, c) in [(7, bgr(edge)), (6, bgr(colors.button))] {
                     let z = u(pad);
                     boxfill(
                         d,
@@ -396,7 +402,7 @@ impl App {
                     v.r.top - 5,
                     w - self.unit(7),
                     h - self.unit(63),
-                    0x302823,
+                    bgr(colors.button),
                     u(24),
                 )
             }
@@ -404,6 +410,7 @@ impl App {
             let r = v.r;
             let p = &self.tools.opt;
             let on = match v.id {
+                250 | 251 => self.comparison_id() == v.id,
                 88 => p.deep,
                 191 => p.explorer,
                 195 => p.bottom_off,
@@ -440,29 +447,29 @@ impl App {
             let over = self.tools.hover == v.id;
             let primary = home && !v.panel && v.id == 1;
             let active = on || primary;
+            let secondary = home && !v.panel && v.id == 45;
             let bg = match (active, over) {
-                (true, true) => 0xe1f681,
-                (true, _) => 0xcfe251,
-                (_, true) => 0x514437,
-                _ => 0x362e27,
+                (true, true) => colors.hover,
+                (true, false) => colors.accent,
+                (false, true) => mix(colors.button, colors.hover, 26),
+                _ if home && !v.panel && !secondary => colors.panel,
+                _ => colors.button,
             };
-            if active || over || home && !v.panel && v.id == 45 {
+            if active || over || secondary {
                 boxfill(
                     d,
                     r.left + 1,
                     r.top + 1,
                     r.right - 1,
                     r.bottom - 1,
-                    bg,
+                    bgr(bg),
                     u(if v.panel { 16 } else { 22 }),
                 );
             }
-            let fg = if active {
-                0x20190b
-            } else if over {
-                0xffffff
+            let fg = if active && !over {
+                colors.on_accent()
             } else {
-                0xeee6dc
+                readable(colors.text, bg)
             };
             let symbol = !home && !v.panel;
             let label = if symbol {
@@ -492,7 +499,7 @@ impl App {
                 r,
                 u(if symbol { 17 } else { 15 }),
                 if primary { 600 } else { 400 },
-                fg,
+                bgr(fg),
                 symbol,
             );
         }

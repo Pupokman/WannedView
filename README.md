@@ -1,21 +1,25 @@
-<p align="center"><img src="src/logo.png" width="128" height="128" alt="Wanned View 8.0"></p>
-<h1 align="center">Wanned View 8.0.0</h1>
+<p align="center"><img src="src/logo.png" width="128" height="128" alt="Wanned View 9.0"></p>
+<h1 align="center">Wanned View 9.0.0</h1>
 <p align="center">Просмотрщик изображений и медиаплеер для Windows x64<br>Image viewer and media player for Windows x64</p>
 
-<p align="center"><a href="https://github.com/Pupokman/WannedView/releases/download/v8.0.0/WannedView-8.0.0-Setup-x64.exe"><strong>Установщик · Setup</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pupokman/WannedView/releases/download/v8.0.0/WannedView-8.0.0-Portable-x64.zip"><strong>Без установки · Portable</strong></a></p>
-<p align="center">
-<a href="https://github.com/Pupokman/WannedView/releases/tag/v8.0.0">Что нового · Release notes</a> &nbsp; · &nbsp;
-<a href="#english">English</a> &nbsp; · &nbsp;
-<a href="https://github.com/Pupokman/WannedView/releases/download/v8.0.0/WannedView-8.0.0-Source.zip">Полные исходники · Offline source</a>
-</p>
+<p align="center"><a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.0/WannedView-9.0.0-Setup-x64.exe"><strong>Установщик · Setup</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.0/WannedView-9.0.0-Portable-x64.zip"><strong>Без установки · Portable</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.0/WannedView-9.0.0-Source.zip">Полные исходники · Offline source</a></p>
+<p align="center"><a href="RELEASE-9.md">Что нового в 9.0 · Release notes</a> &nbsp; · &nbsp; <a href="TESTS-9-RU.md">Проверки · Benchmarks</a> &nbsp; · &nbsp; <a href="#english">English</a></p>
 
 ## Русский
 
-Установщик ставит программу для текущего пользователя и сохраняет выбор приложений по умолчанию. Для запуска без установки распакуйте **весь ZIP** и откройте `WannedView7.exe`. Библиотеки и обработчики уже в комплекте. Системные пакеты кодеков устанавливать не нужно. Имя `WannedView7.exe` оставили в версии 8.0, чтобы старые ярлыки и привязки файлов продолжали работать.
+Установщик ставит программу для текущего пользователя и сохраняет выбор приложений по умолчанию. Для запуска без установки распакуйте **весь ZIP** и откройте `WannedView7.exe`. Библиотеки и обработчики уже в комплекте. Системные пакеты кодеков устанавливать не нужно. Имя `WannedView7.exe` оставили в версии 9.0, чтобы старые ярлыки и привязки файлов продолжали работать.
+
+### Новое в 9.0
+
+Видео продолжает играть, пока вы тянете за край окна. Плеер подбирает размер окна под видео и рабочую область монитора. Нажмите **F12**, чтобы выбрать одну из шести тем или настроить цвета кнопок и шкалы.
+
+В плеере нажмите **Ctrl+O**, чтобы выбрать несколько серий, или перетащите их в окно. **Ctrl+S** сохранит список в M3U8. **PgUp** и **PgDn** переключают файлы. Клавиша **I** ставит закладку на шкале. Чтобы продолжать просмотр с места остановки, включите историю в просмотрщике.
+
+Правый щелчок открывает очередь, закладки, выбор дорожек и восьмиполосный эквалайзер. **X** переключает профили звука. В плеере появились AU и SND. Субтитры SRT, ASS и SSA можно перетащить в окно, в том числе в Windows-1251 или UTF-16 с BOM.
 
 ### Фото и изображения
 
-Перетащите папку, архив или файл в окно. Клавиша **G** откроет галерею. Чтобы сравнить две версии снимка, закрепите первую клавишей **B** и перейдите к следующей стрелкой. Для проверки мелких деталей включите общий масштаб. **Ctrl+K** находит команды по русским и английским словам.
+Перетащите папку, архив или файл в окно. Клавиша **G** откроет галерею. Чтобы сравнить две версии снимка, закрепите первую клавишей **B** и перейдите к следующей стрелкой. **Shift+B** покажет оба снимка с подвижной границей. Для изображений одного размера **Shift+D** покажет разницу по каналам RGBA. **Ctrl+K** находит команды по русским и английским словам.
 
 - **Фото и графика.** Просмотр папок и архивов, избранное, слайд-шоу, пипетка и печать. Для больших фотографий сначала загружается уменьшенная копия, при увеличении подгружается оригинал. Кэш соседних кадров ограничен 32 МиБ. Открытый файл, миниатюры и история правок занимают память отдельно.
 - **Обработка.** Кадрирование, поворот, изменение размера, экспозиция, фильтры, отмена правок и пакетный экспорт. Для сохранения копии нажмите **Ctrl+Shift+S**. При перекодировании могут потеряться метаданные.
@@ -38,7 +42,7 @@
 - Для Dolby Digital и Dolby Digital Plus доступны стерео, 5.1 и 7.1. В совместимых E-AC-3 с Atmos JOC плеер распределяет аудиообъекты по колонкам и передаёт PCM. Для TrueHD доступен канальный микс, для AC-4 — моно и стерео. Оба формата пока экспериментальные.
 - AAC-LC 5.1 и DTS Core сводятся в стерео. В DTS-HD используется встроенное ядро DTS, если оно есть. Высотных каналов, обработки объектов TrueHD Atmos, Dolby MAT и передачи закодированного звука по HDMI пока нет.
 
-### Скорость работы
+### Сравнение версий 7 и 8
 
 Время в миллисекундах на Windows 11 с Core Ultra 7 265K и RTX 4090. Для сравнения взята промежуточная сборка 7.0.0.25.
 
@@ -64,11 +68,21 @@
 
 ## English
 
-The installer works per user and preserves your default apps. For portable use, extract the **entire ZIP** and run `WannedView7.exe`. The package includes its format helpers and playback libraries. The filename stays the same in 8.0 so existing shortcuts and file associations keep working.
+The installer works per user and preserves your default apps. For portable use, extract the **entire ZIP** and run `WannedView7.exe`. The package includes its format helpers and playback libraries. The filename stays the same in 9.0 so existing shortcuts and file associations keep working.
+
+### New in 9.0
+
+Playback continues while you resize the window. The player fits the window to the video and the available desktop space. Press **F12** to choose one of six themes or set the button and timeline colors yourself.
+
+Press **Ctrl+O** in the player to open several episodes or drop them into the window. **Ctrl+S** saves the queue as M3U8. **PgUp** and **PgDn** switch files. Press **I** to bookmark a moment. Enable history in the viewer to resume playback where you stopped.
+
+Right-click for the queue, bookmarks, track selection and eight-band equalizer. Press **X** to switch sound profiles. The player now reads AU and SND. Drop SRT, ASS or SSA subtitles onto a video, including Windows-1251 and UTF-16 files with a byte order mark.
 
 ### Photos and images
 
-Drop a folder, archive or file into the window. Press **G** for the gallery. Pin one photo with **B**, move to the next one and enable synchronized zoom to compare fine details. **Ctrl+K** searches commands in English and Russian.
+Pin a photo with **B** and open a second photo. Use **Shift+B** to drag a divider across both images. **Shift+D** shows the RGBA difference between images of matching dimensions.
+
+Drop a folder, archive or file into the window. Press **G** for the gallery. **Ctrl+K** searches commands in English and Russian.
 
 - **Photos.** Browse archives, mark favorites, run a slideshow, pick colors and print. Large images can open at a reduced size while the original loads on zoom. The adjacent-frame cache has a 32 MiB budget. Current images, thumbnails and undo history use additional memory.
 - **Editing.** Crop, resize, rotate, adjust exposure, apply filters, undo edits and export in batches. Save a copy with **Ctrl+Shift+S**. Re-encoding may discard metadata.
@@ -91,7 +105,7 @@ Short 8K UHD samples were tested on an RTX 4090 using HEVC Main 10, 10-bit AV1 a
 - Dolby Digital and Digital Plus support stereo, 5.1 and 7.1. For compatible E-AC-3 tracks with Atmos JOC, the player renders objects to your speaker layout and sends PCM to the device. Experimental TrueHD playback uses the channel mix. Experimental AC-4 playback supports mono and stereo.
 - The player downmixes AAC-LC 5.1 and DTS Core to stereo. DTS-HD playback requires an embedded DTS core. Height channels, TrueHD Atmos objects, Dolby MAT and HDMI bitstream passthrough are unavailable.
 
-### Performance
+### Versions 7 and 8 compared
 
 Times in milliseconds on Windows 11 with a Core Ultra 7 265K and RTX 4090. The baseline was an intermediate build, 7.0.0.25.
 

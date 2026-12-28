@@ -47,6 +47,7 @@ struct Worker {
     first: usize,
 }
 pub(super) struct Pipeline {
+    pub(super) color: (bool, u32),
     core: Option<Box<Avc>>,
     worker: Option<Worker>,
     frame: Option<Picture>,
@@ -66,6 +67,7 @@ impl Pipeline {
         let ahead =
             (area >= 640 * 360).then_some((budget * 1024 * 1024 / (area * 3 / 2)).clamp(1, 4));
         Some(Self {
+            color: core.color,
             core: Some(core),
             worker: None,
             frame: None,

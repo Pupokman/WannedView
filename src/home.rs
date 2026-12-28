@@ -1,6 +1,11 @@
 use super::*;
+struct Artwork {
+    background: [u8; 3],
+    ridge: Surface,
+    mark: Surface,
+}
 thread_local! {
-    static ART:RefCell<Option<(Surface,Surface)>>=const{RefCell::new(None)};
+    static ART:RefCell<Option<Artwork>>=const{RefCell::new(None)};
 }
 pub(super) fn release() {
     ART.with(|slot| {
@@ -73,6 +78,9 @@ impl App {
     }
     pub(super) unsafe fn home(&self, d: HDC, w: i32, h: i32) {
         let u = |x| self.unit(x);
+        let colors = theme::current();
+        let background = colors.panel;
+        let heading = bgr(readable(colors.text, background));
         let cy = h / 2;
         let regular = h >= u(390) && w >= u(344);
         let band = |y, height| RECT {
@@ -83,22 +91,30 @@ impl App {
         };
         if regular {
             let side = u(96);
-            let base = (h * 36 / 100).min(w / 3);
+            // Keep the hint on a solid background even in light themes.
+            let base = (h * 36 / 100).min(w / 3).min(h - cy - u(124));
             ART.with(|slot| {
                 let mut cache = slot.borrow_mut();
-                let (ridge, mark) = cache.get_or_insert_with(|| {
-                    (
-                        Surface::new(Arc::new(still(shell::ridge())), false),
-                        Surface::new(Arc::new(still(logo(side as u32))), false),
-                    )
+                let logo =
+                    || Surface::new(Arc::new(still(logo_on(side as u32, background))), false);
+                if cache
+                    .as_ref()
+                    .is_some_and(|art| art.background != background)
+                {
+                    cache.take();
+                }
+                let art = cache.get_or_insert_with(|| Artwork {
+                    background,
+                    ridge: Surface::new(Arc::new(still(shell::ridge_on(background))), false),
+                    mark: logo(),
                 });
-                if mark.dims().0 != side {
-                    *mark = Surface::new(Arc::new(still(logo(side as u32))), false);
+                if art.mark.dims().0 != side {
+                    art.mark = logo();
                 }
                 let old = SetStretchBltMode(d, HALFTONE);
-                image_at(d, ridge, 0, h - base, w, base);
+                image_at(d, &art.ridge, 0, h - base, w, base);
                 SetStretchBltMode(d, old);
-                image_at(d, mark, (w - side) / 2, cy - u(142), side, side);
+                image_at(d, &art.mark, (w - side) / 2, cy - u(142), side, side);
             });
             text(
                 d,
@@ -106,7 +122,7 @@ impl App {
                 band(cy - u(37), u(50)),
                 u(35),
                 700,
-                0xfaf6f3,
+                heading,
                 false,
             );
         } else if h >= u(206) {
@@ -116,7 +132,7 @@ impl App {
                 band(cy - u(49), u(38)),
                 u(25),
                 700,
-                0xfaf6f3,
+                heading,
                 false,
             );
         }
@@ -131,7 +147,15 @@ impl App {
         };
         let y = cy + if regular { u(96) } else { u(48) };
         if y + u(24) <= h {
-            text(d, hint, band(y, u(24)), u(15), 400, 0xc8baad, false);
+            text(
+                d,
+                hint,
+                band(y, u(24)),
+                u(15),
+                400,
+                bgr(colors.muted()),
+                false,
+            );
         }
     }
 }

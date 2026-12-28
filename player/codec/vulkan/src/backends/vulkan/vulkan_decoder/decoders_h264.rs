@@ -147,6 +147,14 @@ impl VulkanBytesDecoderH264 {
 }
 
 impl VideoDecoderBackend for VulkanBytesDecoderH264 {
+    fn advance_output(&mut self, pts: u64) -> bool {
+        if pts < self.decoder.decoder.output_from {
+            return false;
+        }
+        self.decoder.decoder.output_from = pts;
+        true
+    }
+
     fn process_event_bytes(
         &mut self,
         event: DecoderEvent<'_, AccessUnit>,

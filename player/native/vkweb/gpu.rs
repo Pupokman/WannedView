@@ -1,8 +1,9 @@
-//! Vulkan 1.3 video decode with optional parallel readback on a transfer queue. Each ring
-//! entry owns its command buffer, mapped input, mapped output and fence.
+//! Vulkan 1.3 video decode with optional parallel transfer. Each ring entry
+//! uses mapped input, a fence and either host output or a device-local frame.
 //! The DPB belongs to the session and is independent of the display ring.
 use ash::{vk, Entry};
-use std::{ffi::c_void, ptr};
+use std::cell::{Cell, OnceCell};
+use std::{ffi::c_void, ptr, rc::Rc};
 use vk::native::StdVideoDecodeH265ReferenceInfo as HevcRef;
 use vk::native::{StdVideoAV1SequenceHeader, StdVideoDecodeAV1ReferenceInfo as Ref};
 use vk::{
@@ -12,6 +13,29 @@ use vk::{
 type Result<T> = std::result::Result<T, vk::Result>;
 const BAD: vk::Result = vk::Result::ERROR_FORMAT_NOT_SUPPORTED;
 const N: usize = 9;
+const MAX_DPB: usize = 17;
+type AvcRef = vk::native::StdVideoDecodeH264ReferenceInfo;
+pub(super) enum Headers<'a> {
+    Avc {
+        profile: u32,
+        refs: u32,
+        params: &'a vk::VideoDecodeH264SessionParametersAddInfoKHR<'a>,
+    },
+    Hevc(&'a vk::VideoDecodeH265SessionParametersAddInfoKHR<'a>),
+    Av1(&'a StdVideoAV1SequenceHeader),
+    Vp9,
+}
+struct AvcDpb {
+    profile: u32,
+    keys: [Option<u64>; MAX_DPB],
+    refs: [AvcRef; MAX_DPB],
+    setup: AvcRef,
+}
+fn avc_profile(profile: u32) -> vk::VideoDecodeH264ProfileInfoKHR<'static> {
+    vk::VideoDecodeH264ProfileInfoKHR::default()
+        .std_profile_idc(profile)
+        .picture_layout(vk::VideoDecodeH264PictureLayoutFlagsKHR::PROGRESSIVE)
+}
 const MAX_PICTURES: u32 = 16;
 #[repr(C)]
 struct Unified {
@@ -50,6 +74,83 @@ struct Instance {
     api: ash::Instance,
     _entry: Entry,
 }
+impl Instance {
+    unsafe fn create(local: bool) -> Result<Self> {
+        let entry = Entry::load().map_err(|_| BAD)?;
+        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+        // WSI is optional. A headless decoder or a preview never needs it.
+        let mut extensions = Vec::new();
+        #[cfg(windows)]
+        if local {
+            extensions.extend([
+                vk::KHR_SURFACE_NAME.as_ptr(),
+                vk::KHR_WIN32_SURFACE_NAME.as_ptr(),
+            ]);
+        }
+        #[cfg(not(windows))]
+        if local {
+            let available = entry.enumerate_instance_extension_properties(None)?;
+            for ext in [
+                vk::KHR_SURFACE_NAME,
+                vk::KHR_WAYLAND_SURFACE_NAME,
+                vk::KHR_XLIB_SURFACE_NAME,
+                vk::KHR_XCB_SURFACE_NAME,
+            ] {
+                if available
+                    .iter()
+                    .any(|e| e.extension_name_as_c_str().ok() == Some(ext))
+                {
+                    extensions.push(ext.as_ptr());
+                }
+            }
+        }
+        let api = entry.create_instance(
+            &vk::InstanceCreateInfo::default()
+                .application_info(&app)
+                .enabled_extension_names(&extensions),
+            None,
+        )?;
+        Ok(Instance { api, _entry: entry })
+    }
+}
+
+// Only share the loader and WSI instance between consecutive files on the
+// same player thread. Every stream still negotiates its own device, queues,
+// profile, frame storage and video session. Previews use a separate instance.
+thread_local! {
+    static DISPLAY: std::cell::RefCell<Option<Rc<Instance>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) struct DisplayLifetime;
+impl Drop for DisplayLifetime {
+    fn drop(&mut self) {
+        DISPLAY.with_borrow_mut(Option::take);
+    }
+}
+
+pub(crate) fn prepare_display(init_window_system: impl FnOnce()) {
+    if DISPLAY.with_borrow(Option::is_some) {
+        return;
+    }
+    #[cfg(test)]
+    if std::env::var_os("WV_SERIAL_INIT").is_some() {
+        return;
+    }
+    // All SDL operations must stay on the UI thread. Join the loader before
+    // creating an SDL Vulkan window, even on driver or SDL initialization error.
+    std::thread::scope(|scope| {
+        let work = std::thread::Builder::new()
+            .name("Vulkan init".into())
+            .spawn_scoped(scope, || unsafe { Instance::create(true) });
+        init_window_system();
+        if let Ok(worker) = work {
+            if let Ok(Ok(instance)) = worker.join() {
+                DISPLAY.with_borrow_mut(|slot| *slot = Some(Rc::new(instance)));
+            }
+        }
+    });
+}
+
 impl Drop for Instance {
     fn drop(&mut self) {
         unsafe { self.api.destroy_instance(None) }
@@ -72,6 +173,47 @@ impl Buffer {
         *self = Self::default();
     }
 }
+// Decode and presentation share one logical device. The renderer can
+// outlive the decoder during fallback or hold its front frame across a seek.
+pub(crate) struct Context {
+    instance: Rc<Instance>,
+    pub(crate) device: ash::Device,
+    pub(crate) phy: vk::PhysicalDevice,
+    pub(crate) family: Option<u32>,
+    pub(crate) ten: bool,
+}
+impl Context {
+    pub(crate) fn api(&self) -> &ash::Instance {
+        &self.instance.api
+    }
+    pub(crate) fn entry(&self) -> &Entry {
+        &self.instance._entry
+    }
+}
+impl Drop for Context {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_device(None);
+        }
+    }
+}
+pub(crate) struct Frame {
+    context: Rc<Context>,
+    buffer: Buffer,
+}
+impl Frame {
+    pub(crate) fn descriptor(&self, device: &ash::Device, size: usize) -> Option<vk::Buffer> {
+        (self.context.device.handle() == device.handle() && size <= self.buffer.size)
+            .then_some(self.buffer.handle)
+    }
+}
+impl Drop for Frame {
+    fn drop(&mut self) {
+        unsafe {
+            self.buffer.release(&self.context.device);
+        }
+    }
+}
 #[derive(Default)]
 struct Job {
     copy_src: Option<usize>,
@@ -90,7 +232,10 @@ struct Image {
     init: bool,
 }
 pub(super) struct Gpu {
-    _instance: Instance,
+    context: Rc<Context>,
+    local: Vec<Rc<Frame>>,
+    mirror: OnceCell<Buffer>,
+    mirrored: Cell<Option<usize>>,
     d: ash::Device,
     video: ash::khr::video_queue::Device,
     decode: ash::khr::video_decode_queue::Device,
@@ -112,6 +257,8 @@ pub(super) struct Gpu {
     reset: bool,
     refs: [Ref; N],
     hevc: bool,
+    slots: usize,
+    avc: Option<Box<AvcDpb>>,
     h_refs: [HevcRef; N],
     h_poc: i32,
     display: (u32, u32),
@@ -136,6 +283,9 @@ impl Drop for Gpu {
                 j.src.release(d);
                 j.dst.release(d);
             }
+            if let Some(mirror) = self.mirror.get_mut() {
+                mirror.release(d);
+            }
             for i in &self.images {
                 d.destroy_image_view(i.view, None);
                 d.destroy_image(i.handle, None);
@@ -150,7 +300,6 @@ impl Drop for Gpu {
             for &m in &self.memory {
                 d.free_memory(m, None);
             }
-            d.destroy_device(None);
         }
     }
 }
@@ -162,43 +311,59 @@ impl Gpu {
         w: u32,
         h: u32,
         ten: bool,
-        seq: Option<&StdVideoAV1SequenceHeader>,
-        h265: Option<&vk::VideoDecodeH265SessionParametersAddInfoKHR>,
+        headers: Headers<'_>,
         depth: usize,
+        local: bool,
     ) -> Result<Self> {
-        let entry = Entry::load().map_err(|_| BAD)?;
-        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
-        let api = entry.create_instance(
-            &vk::InstanceCreateInfo::default().application_info(&app),
-            None,
-        )?;
-        let instance = Instance { api, _entry: entry };
+        let existing = if local {
+            DISPLAY.with_borrow(Clone::clone)
+        } else {
+            None
+        };
+        let instance = match existing {
+            Some(i) => i,
+            None => Rc::new(Instance::create(local)?),
+        };
         let api = &instance.api;
         let query = ash::khr::video_queue::Instance::new(&instance._entry, api);
-        let is_av1 = seq.is_some();
-        let hevc = h265.is_some();
-        let active_refs = if hevc {
-            8
-        } else if is_av1 {
-            7
-        } else {
-            3
-        };
-        let (op, ext) = if hevc {
-            (
+        let is_av1 = matches!(headers, Headers::Av1(_));
+        let hevc = matches!(headers, Headers::Hevc(_));
+        let is_vp9 = matches!(headers, Headers::Vp9);
+        let (op, ext, active_refs) = match headers {
+            Headers::Avc { refs, .. } => (
+                vk::VideoCodecOperationFlagsKHR::DECODE_H264,
+                vk::KHR_VIDEO_DECODE_H264_NAME,
+                refs.max(1),
+            ),
+            Headers::Hevc(_) => (
                 vk::VideoCodecOperationFlagsKHR::DECODE_H265,
                 vk::KHR_VIDEO_DECODE_H265_NAME,
-            )
-        } else if is_av1 {
-            (
+                8,
+            ),
+            Headers::Av1(_) => (
                 vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
                 vk::KHR_VIDEO_DECODE_AV1_NAME,
-            )
-        } else {
-            (
+                7,
+            ),
+            Headers::Vp9 => (
                 vk::VideoCodecOperationFlagsKHR::from_raw(8),
                 c"VK_KHR_video_decode_vp9",
-            )
+                3,
+            ),
+        };
+        let slots = N.max(active_refs as usize + 1);
+        if slots > MAX_DPB {
+            return Err(BAD);
+        }
+        let avc = if let Headers::Avc { profile, .. } = headers {
+            Some(Box::new(AvcDpb {
+                profile,
+                keys: [None; MAX_DPB],
+                refs: std::mem::zeroed(),
+                setup: std::mem::zeroed(),
+            }))
+        } else {
+            None
         };
         let bits = if ten {
             vk::VideoComponentBitDepthFlagsKHR::TYPE_10
@@ -219,7 +384,10 @@ impl Gpu {
         let vp = Vp9Ext::new(3, if ten { 2 } else { 0 });
         let mut hp =
             vk::VideoDecodeH265ProfileInfoKHR::default().std_profile_idc(if ten { 2 } else { 1 });
-        if hevc {
+        let mut ap = avc.as_ref().map(|a| avc_profile(a.profile));
+        if let Some(ref mut ap) = ap {
+            prof = prof.push_next(ap)
+        } else if hevc {
             prof = prof.push_next(&mut hp)
         } else if is_av1 {
             prof = prof.push_next(&mut av)
@@ -247,7 +415,7 @@ impl Gpu {
                     return None;
                 }
                 let mut feat = Vp9Ext::new(0, 0);
-                if !is_av1 && !hevc {
+                if is_vp9 {
                     let mut f = vk::PhysicalDeviceFeatures2::default();
                     f.p_next = ptr::from_mut(&mut feat).cast();
                     api.get_physical_device_features2(phy, &mut f);
@@ -308,17 +476,46 @@ impl Gpu {
                     .iter()
                     .map(|f| f.queue_family_properties.queue_flags)
                     .collect::<Vec<_>>();
+                if local {
+                    // The shader and the image-to-buffer copy execute on
+                    // the same queue. No queue-family handoff for the SSBO.
+                    tq?;
+                    if !names
+                        .iter()
+                        .any(|e| e.extension_name_as_c_str().ok() == Some(vk::KHR_SWAPCHAIN_NAME))
+                    {
+                        return None;
+                    }
+                    let graphics = families.iter().position(|f| {
+                        let p = f.queue_family_properties;
+                        p.queue_flags
+                            .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+                            && p.min_image_transfer_granularity
+                                == vk::Extent3D {
+                                    width: 1,
+                                    height: 1,
+                                    depth: 1,
+                                }
+                    })? as u32;
+                    tq = Some(graphics);
+                }
                 let q = videos.iter().zip(props).position(|(v, f)| {
                     v.video_codec_operations.contains(op)
                         && f.contains(vk::QueueFlags::VIDEO_DECODE_KHR)
                         && (tq.is_some() || f.contains(vk::QueueFlags::TRANSFER))
                 })? as u32;
+                if tq == Some(q) {
+                    return None;
+                }
                 let mut dc = vk::VideoDecodeCapabilitiesKHR::default();
                 let mut ac = vk::VideoDecodeAV1CapabilitiesKHR::default();
                 let mut vc = Vp9Ext::new(1, 0);
                 let mut c = vk::VideoCapabilitiesKHR::default().push_next(&mut dc);
                 let mut hc = vk::VideoDecodeH265CapabilitiesKHR::default();
-                if hevc {
+                let mut ah = vk::VideoDecodeH264CapabilitiesKHR::default();
+                if avc.is_some() {
+                    c = c.push_next(&mut ah)
+                } else if hevc {
                     c = c.push_next(&mut hc)
                 } else if is_av1 {
                     c = c.push_next(&mut ac)
@@ -329,7 +526,7 @@ impl Gpu {
                 (query.fp().get_physical_device_video_capabilities_khr)(phy, &prof, &mut c)
                     .result()
                     .ok()?;
-                if c.max_dpb_slots < N as u32
+                if c.max_dpb_slots < slots as u32
                     || c.max_active_reference_pictures < active_refs
                     || w < c.min_coded_extent.width
                     || w > c.max_coded_extent.width
@@ -389,6 +586,9 @@ impl Gpu {
             .queue_family_index(q)
             .queue_priorities(&[1.0])];
         let mut names = exts.map(|e| e.as_ptr()).to_vec();
+        if local {
+            names.push(vk::KHR_SWAPCHAIN_NAME.as_ptr());
+        }
         let mut unified = Unified::new();
         if let Some(t) = tq {
             queues.push(
@@ -406,7 +606,7 @@ impl Gpu {
             .queue_create_infos(&queues)
             .enabled_extension_names(&names)
             .push_next(&mut sync);
-        if !is_av1 && !hevc {
+        if is_vp9 {
             feature.next = info.p_next.cast_mut();
             info.p_next = ptr::from_ref(&feature).cast();
         }
@@ -427,7 +627,16 @@ impl Gpu {
             queries: Default::default(),
             mem: api.get_physical_device_memory_properties(phy),
             queue: d.get_device_queue(q, 0),
-            _instance: instance,
+            context: Rc::new(Context {
+                instance,
+                device: d.clone(),
+                phy,
+                ten,
+                family: if local { tq } else { None },
+            }),
+            local: Vec::new(),
+            mirror: OnceCell::new(),
+            mirrored: Cell::new(None),
             d,
             pool: Default::default(),
             params: Default::default(),
@@ -445,6 +654,8 @@ impl Gpu {
             reset: true,
             refs: std::mem::zeroed(),
             hevc,
+            slots,
+            avc,
             h_refs: std::mem::zeroed(),
             h_poc: 0,
             display: (w, h),
@@ -461,7 +672,7 @@ impl Gpu {
             .picture_format(fmt)
             .reference_picture_format(fmt)
             .max_coded_extent(extent)
-            .max_dpb_slots(N as u32)
+            .max_dpb_slots(slots as u32)
             .max_active_reference_pictures(active_refs)
             .std_header_version(&cap.std_header_version);
         let v = gpu.video.fp();
@@ -487,7 +698,17 @@ impl Gpu {
         if n != 0 {
             (v.bind_video_session_memory_khr)(dev, gpu.session, n, binds.as_ptr()).result()?;
         }
-        if let Some(add) = h265 {
+        if let Headers::Avc { params, .. } = headers {
+            let mut hs = vk::VideoDecodeH264SessionParametersCreateInfoKHR::default()
+                .max_std_sps_count(1)
+                .max_std_pps_count(1)
+                .parameters_add_info(params);
+            let info = vk::VideoSessionParametersCreateInfoKHR::default()
+                .video_session(gpu.session)
+                .push_next(&mut hs);
+            (v.create_video_session_parameters_khr)(dev, &info, ptr::null(), &mut gpu.params)
+                .result()?;
+        } else if let Headers::Hevc(add) = headers {
             let mut hs = vk::VideoDecodeH265SessionParametersCreateInfoKHR::default()
                 .max_std_vps_count(1)
                 .max_std_sps_count(1)
@@ -498,7 +719,7 @@ impl Gpu {
                 .push_next(&mut hs);
             (v.create_video_session_parameters_khr)(dev, &info, ptr::null(), &mut gpu.params)
                 .result()?;
-        } else if let Some(header) = seq {
+        } else if let Headers::Av1(header) = headers {
             let mut av = vk::VideoDecodeAV1SessionParametersCreateInfoKHR::default()
                 .std_sequence_header(header);
             let info = vk::VideoSessionParametersCreateInfoKHR::default()
@@ -507,10 +728,10 @@ impl Gpu {
             (v.create_video_session_parameters_khr)(dev, &info, ptr::null(), &mut gpu.params)
                 .result()?;
         }
-        for i in 0..if distinct { 2 * N } else { N } {
+        for i in 0..if distinct { 2 * slots } else { slots } {
             let usage = if !distinct {
                 dpb | out
-            } else if i < N {
+            } else if i < slots {
                 dpb
             } else {
                 out
@@ -604,10 +825,50 @@ impl Gpu {
                     .d
                     .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
             }
-            let dst = gpu.buffer(gpu.bytes, None)?;
-            gpu.jobs.last_mut().unwrap().dst = dst;
+            if local {
+                let frame = gpu.make_frame()?;
+                gpu.local.push(frame);
+            } else {
+                let dst = gpu.buffer(gpu.bytes, None, false)?;
+                gpu.jobs.last_mut().unwrap().dst = dst;
+            }
         }
         Ok(gpu)
+    }
+    pub(super) fn context(&self) -> Option<Rc<Context>> {
+        self.context.family.map(|_| self.context.clone())
+    }
+    pub(super) fn local_frame(&self, id: usize) -> Option<Rc<Frame>> {
+        self.local.get(id).cloned()
+    }
+    unsafe fn make_frame(&self) -> Result<Rc<Frame>> {
+        let size = self.bytes.next_multiple_of(4);
+        let buffer = self.buffer(size, None, true)?;
+        Ok(Rc::new(Frame {
+            context: self.context.clone(),
+            buffer,
+        }))
+    }
+    // The first jobs.len() entries correspond to the decode ring. At
+    // most two spare slots protect the visible and staged pictures while
+    // the renderer keeps them for pause, resize and cancellation.
+    unsafe fn reserve_frame(&mut self, id: usize) -> Result<()> {
+        if self.local.is_empty() || Rc::strong_count(&self.local[id]) == 1 {
+            return Ok(());
+        }
+        let depth = self.jobs.len();
+        let free = match (depth..self.local.len()).find(|&i| Rc::strong_count(&self.local[i]) == 1)
+        {
+            Some(i) => i,
+            None if self.local.len() < depth + 2 => {
+                let frame = self.make_frame()?;
+                self.local.push(frame);
+                self.local.len() - 1
+            }
+            None => return Err(BAD),
+        };
+        self.local.swap(id, free);
+        Ok(())
     }
     unsafe fn allocate(
         &self,
@@ -639,11 +900,20 @@ impl Gpu {
         &self,
         size: usize,
         profile: Option<&vk::VideoProfileInfoKHR>,
+        direct: bool,
     ) -> Result<Buffer> {
         let mut list = vk::VideoProfileListInfoKHR::default();
         let mut info = vk::BufferCreateInfo::default()
             .size(size as u64)
             .usage(vk::BufferUsageFlags::TRANSFER_DST);
+
+        if direct {
+            info = info.usage(
+                vk::BufferUsageFlags::TRANSFER_DST
+                    | vk::BufferUsageFlags::TRANSFER_SRC
+                    | vk::BufferUsageFlags::STORAGE_BUFFER,
+            );
+        }
         if let Some(p) = profile {
             list = list.profiles(std::slice::from_ref(p));
             info = info
@@ -659,10 +929,21 @@ impl Gpu {
         let r = (|| {
             b.memory = self.allocate(
                 self.d.get_buffer_memory_requirements(handle),
-                Mem::HOST_VISIBLE | Mem::HOST_COHERENT,
-                Mem::HOST_CACHED,
+                if direct {
+                    Mem::DEVICE_LOCAL
+                } else {
+                    Mem::HOST_VISIBLE | Mem::HOST_COHERENT
+                },
+                if direct {
+                    Mem::empty()
+                } else {
+                    Mem::HOST_CACHED
+                },
             )?;
             self.d.bind_buffer_memory(handle, b.memory, 0)?;
+            if direct {
+                return Ok(());
+            }
             b.addr = self
                 .d
                 .map_memory(b.memory, 0, size as u64, vk::MemoryMapFlags::empty())?
@@ -679,6 +960,9 @@ impl Gpu {
     pub(super) fn begin(&mut self, id: usize, size: usize, tick: u64) -> Result<()> {
         self.preroll = tick < self.output_from;
         unsafe {
+            if !self.preroll {
+                self.reserve_frame(id)?;
+            }
             let j = &self.jobs[id];
             // The previous owner has already been waited on before presentation.
             if j.copy_src.is_some() {
@@ -707,7 +991,12 @@ impl Gpu {
                 let vp = Vp9Ext::new(3, if self.ten { 2 } else { 0 });
                 let mut hp = vk::VideoDecodeH265ProfileInfoKHR::default()
                     .std_profile_idc(if self.ten { 2 } else { 1 });
-                if self.hevc {
+                let mut ap = self.avc.as_ref().map(|a| avc_profile(a.profile));
+                if let Some(ref mut ap) = ap {
+                    prof = prof
+                        .video_codec_operation(vk::VideoCodecOperationFlagsKHR::DECODE_H264)
+                        .push_next(ap)
+                } else if self.hevc {
                     prof = prof
                         .video_codec_operation(vk::VideoCodecOperationFlagsKHR::DECODE_H265)
                         .push_next(&mut hp)
@@ -719,7 +1008,7 @@ impl Gpu {
                     prof.video_codec_operation = vk::VideoCodecOperationFlagsKHR::from_raw(8);
                     prof.p_next = ptr::from_ref(&vp).cast();
                 }
-                let src = self.buffer(size, Some(&prof))?;
+                let src = self.buffer(size, Some(&prof), false)?;
                 self.jobs[id].src.release(&self.d);
                 self.jobs[id].src = src;
             }
@@ -748,6 +1037,12 @@ impl Gpu {
         let j = &self.jobs[self.active];
         unsafe {
             self.d.end_command_buffer(j.cmd)?;
+            // No decode, and show() never records a copy during preroll.
+            // Keep the already signalled fence. A visible show_existing_frame
+            // with count == 0 still needs its transfer and fence below.
+            if self.preroll && j.count == 0 {
+                return Ok(());
+            }
             self.d.reset_fences(&[j.done])?;
             let decode = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&j.cmd));
             if self.parallel() && !self.preroll {
@@ -793,6 +1088,7 @@ impl Gpu {
             }
         }
         j.copy_src = None;
+        self.mirrored.set(None);
         Ok(())
     }
     pub(super) fn idle(&mut self) -> Result<()> {
@@ -803,12 +1099,65 @@ impl Gpu {
             j.copy_src = None;
         }
         self.map = [-1; 8];
+        if let Some(a) = &mut self.avc {
+            a.keys.fill(None);
+        }
         self.reset = true;
         Ok(())
     }
     // A slot is borrowed only after its fence signals, until its next begin.
-    pub(super) unsafe fn output(&self, id: usize) -> &[u8] {
-        std::slice::from_raw_parts(self.jobs[id].dst.addr, self.bytes)
+    pub(super) unsafe fn output(&self, id: usize) -> Option<&[u8]> {
+        let addr = if self.local.is_empty() {
+            self.jobs[id].dst.addr
+        } else {
+            self.readback(id).ok()?
+        };
+        Some(std::slice::from_raw_parts(addr, self.bytes))
+    }
+
+    // Only validation and emergency SDL fallback request CPU pixels from
+    // a local frame. Reuse one mirror and the completed copy command buffer.
+    // The next exclusive wait() invalidates the mirror after all borrows end.
+    unsafe fn readback(&self, id: usize) -> Result<*mut u8> {
+        let size = self.bytes.next_multiple_of(4);
+        if self.mirror.get().is_none() {
+            let mirror = self.buffer(size, None, false)?;
+            self.mirror.set(mirror).map_err(|_| BAD)?;
+        }
+        let mirror = self.mirror.get().ok_or(BAD)?;
+        if let Some(done) = self.mirrored.get() {
+            return if id == done {
+                Ok(mirror.addr)
+            } else {
+                Err(BAD)
+            };
+        }
+        let cmd = self.jobs[id].copy;
+        self.d.begin_command_buffer(
+            cmd,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )?;
+        self.d.cmd_copy_buffer(
+            cmd,
+            self.local[id].buffer.handle,
+            mirror.handle,
+            &[vk::BufferCopy::default().size(size as u64)],
+        );
+        let host = vk::MemoryBarrier2::default()
+            .src_stage_mask(Stage::TRANSFER)
+            .src_access_mask(Access::TRANSFER_WRITE)
+            .dst_stage_mask(Stage::HOST)
+            .dst_access_mask(Access::HOST_READ);
+        self.d
+            .cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&[host]));
+        self.d.end_command_buffer(cmd)?;
+        let submit = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
+        self.d
+            .queue_submit(self.transfer, &[submit], vk::Fence::null())?;
+        self.d.queue_wait_idle(self.transfer)?;
+        self.mirrored.set(Some(id));
+        Ok(mirror.addr)
     }
     pub(super) fn visible_size(&mut self, w: u32, h: u32) -> Option<()> {
         if w > self.extent.width || h > self.extent.height {
@@ -816,6 +1165,40 @@ impl Gpu {
         }
         self.display = (w, h);
         self.bytes = w as usize * h as usize * 3 / 2 * if self.ten { 2 } else { 1 };
+        Some(())
+    }
+    // Translate parser reference identities into physical DPB slots. Keys
+    // remain stable across frame_num wrap, MMCO and reordered B pictures.
+    pub(super) fn decode_avc(&mut self, p: &gpu_video::avc::Picture) -> Option<()> {
+        if self.preroll && p.info.flags.is_reference() == 0 {
+            return Some(());
+        }
+        let dpb = self.avc.as_mut()?;
+        if p.refs.len() >= self.slots {
+            return None;
+        }
+        let mut names = [-1; MAX_DPB - 1];
+        for (i, (key, info)) in p.refs.iter().enumerate() {
+            let slot = dpb.keys.iter().position(|k| *k == Some(*key))?;
+            dpb.refs[slot] = *info;
+            names[i] = slot as i32;
+        }
+        dpb.setup = p.setup;
+        let pic = vk::VideoDecodeH264PictureInfoKHR::default()
+            .std_picture_info(&p.info)
+            .slice_offsets(&p.offsets);
+        let id = unsafe {
+            self.decode(
+                &p.data,
+                ptr::from_ref(&pic).cast(),
+                &names[..p.refs.len()],
+                0,
+                None,
+            )
+        }
+        .ok()?;
+        self.avc.as_mut()?.keys[id] = Some(p.id);
+        self.show(id);
         Some(())
     }
     // Reserve every retained reference, including pictures not used by this slice.
@@ -850,7 +1233,7 @@ impl Gpu {
     fn layout(&self, id: usize) -> Layout {
         if self.parallel() {
             Layout::GENERAL
-        } else if id < N {
+        } else if id < self.slots {
             Layout::VIDEO_DECODE_DPB_KHR
         } else {
             Layout::VIDEO_DECODE_DST_KHR
@@ -921,13 +1304,14 @@ impl Gpu {
         ptr::write_bytes(target.add(data.len()), 0, len - data.len());
         // The copy engine can still read a frame after its last logical
         // reference is gone. Never overwrite that slot before the fence.
-        let free = |i: usize| !self.map.contains(&(i as i32));
+        let reserved = if self.avc.is_some() { names } else { &self.map };
+        let free = |i: usize| !reserved.contains(&(i as i32));
         let id = if let Some(id) =
-            (0..N).find(|&i| free(i) && !self.jobs.iter().any(|j| j.copy_src == Some(i)))
+            (0..self.slots).find(|&i| free(i) && !self.jobs.iter().any(|j| j.copy_src == Some(i)))
         {
             id
         } else {
-            let id = (0..N).find(|&i| free(i)).ok_or(BAD)?;
+            let id = (0..self.slots).find(|&i| free(i)).ok_or(BAD)?;
             for job in &self.jobs {
                 if job.copy_src == Some(id) {
                     self.d.wait_for_fences(&[job.done], true, 2_000_000_000)?;
@@ -935,7 +1319,7 @@ impl Gpu {
             }
             id
         };
-        let out = if self.distinct { id + N } else { id };
+        let out = if self.distinct { id + self.slots } else { id };
         for i in [id, out] {
             if !self.images[i].init {
                 self.barrier(i, Layout::UNDEFINED, self.layout(i));
@@ -957,11 +1341,22 @@ impl Gpu {
         if self.hevc {
             self.h_refs[id].PicOrderCntVal = self.h_poc;
         }
+        if let Some(a) = &mut self.avc {
+            a.refs[id] = a.setup;
+        }
+        let ar = self.avc.as_ref().map(|a| {
+            a.refs
+                .each_ref()
+                .map(|r| vk::VideoDecodeH264DpbSlotInfoKHR::default().std_reference_info(r))
+        });
         let hr = self
             .h_refs
             .each_ref()
             .map(|r| vk::VideoDecodeH265DpbSlotInfoKHR::default().std_reference_info(r));
-        let resources: [_; N] = std::array::from_fn(|i| self.picture(i));
+        let mut resources = [vk::VideoPictureResourceInfoKHR::default(); MAX_DPB];
+        for (i, res) in resources[..self.slots].iter_mut().enumerate() {
+            *res = self.picture(i);
+        }
         let av = self
             .refs
             .each_ref()
@@ -970,17 +1365,22 @@ impl Gpu {
             let mut s = vk::VideoReferenceSlotInfoKHR::default()
                 .slot_index(i as i32)
                 .picture_resource(&resources[i]);
-            if self.hevc {
+            if let Some(ar) = &ar {
+                s.p_next = ptr::from_ref(&ar[i]).cast();
+            } else if self.hevc {
                 s.p_next = ptr::from_ref(&hr[i]).cast();
             } else if reference.is_some() {
                 s.p_next = ptr::from_ref(&av[i]).cast();
             }
             s
         };
-        let mut slots = [vk::VideoReferenceSlotInfoKHR::default(); N];
+        let mut slots = [vk::VideoReferenceSlotInfoKHR::default(); MAX_DPB];
         let mut n = 0;
         for &name in names {
             if name >= 0 && !slots[..n].iter().any(|r| r.slot_index == name) {
+                if name as usize >= self.slots || n + 1 >= self.slots {
+                    return Err(BAD);
+                }
                 slots[n] = slot(name as usize);
                 n += 1;
             }
@@ -1036,7 +1436,7 @@ impl Gpu {
         if self.parallel() {
             self.jobs[self.active].copy_src = Some(id);
         }
-        let out = if self.distinct { id + N } else { id };
+        let out = if self.distinct { id + self.slots } else { id };
         let j = &self.jobs[self.active];
         let (w, h) = self.display;
         let plane = |mask, width, height, offset| {
@@ -1073,17 +1473,27 @@ impl Gpu {
                 cmd,
                 self.images[out].handle,
                 layout,
-                j.dst.handle,
+                self.local
+                    .get(self.active)
+                    .map_or(j.dst.handle, |f| f.buffer.handle),
                 &regions,
             );
             if !self.parallel() {
                 self.barrier(out, Layout::TRANSFER_SRC_OPTIMAL, self.layout(out));
             }
+            let (dst_stage, dst_access) = if self.local.is_empty() {
+                (Stage::HOST, Access::HOST_READ)
+            } else {
+                (
+                    Stage::COMPUTE_SHADER | Stage::TRANSFER,
+                    Access::SHADER_READ | Access::TRANSFER_READ,
+                )
+            };
             let host = vk::MemoryBarrier2::default()
                 .src_stage_mask(Stage::TRANSFER)
                 .src_access_mask(Access::TRANSFER_WRITE)
-                .dst_stage_mask(Stage::HOST)
-                .dst_access_mask(Access::HOST_READ);
+                .dst_stage_mask(dst_stage)
+                .dst_access_mask(dst_access);
             self.d.cmd_pipeline_barrier2(
                 cmd,
                 &vk::DependencyInfo::default().memory_barriers(&[host]),

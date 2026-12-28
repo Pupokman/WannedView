@@ -13,6 +13,7 @@ use std::sync::{
 };
 
 trait Feeder {
+    fn advance_output(&mut self, pts: u64) -> bool;
     fn start(&mut self, device: &VideoDevice, output: Output, output_from: u64) -> Option<()>;
     fn submit(&mut self, packet: &[u8], is_sync: bool, pts: u64, preroll: bool) -> Option<()>;
     fn finish(&mut self) -> Option<()>;
@@ -26,6 +27,9 @@ struct Avc {
     depth: u32,
 }
 impl Feeder for Avc {
+    fn advance_output(&mut self, pts: u64) -> bool {
+        self.decoder.as_mut().is_some_and(|d| d.advance_output(pts))
+    }
     fn start(&mut self, device: &VideoDevice, output: Output, output_from: u64) -> Option<()> {
         self.decoder = None;
         let params = DecoderParameters {
@@ -106,7 +110,9 @@ pub(crate) struct Stream {
     // All submissions, completed or not, count towards the same memory cap.
     depth: usize,
     limit: usize,
-    pending: Vec<u64>,
+    // The cutoff may advance while callbacks for the old cutoff are
+    // in flight. Remember which submissions actually return an image.
+    pending: Vec<(u64, bool)>,
     ready: Vec<OutputFrame<RawFrameData>>,
     pub(crate) current: Option<RawFrameData>,
     dimensions: (u32, u32),
@@ -204,6 +210,17 @@ impl Stream {
             dimensions,
         })
     }
+    pub(super) fn advance_output(&mut self, pts: u64) -> bool {
+        if !self.feeder.advance_output(pts) {
+            return false;
+        }
+        self.output_from = pts;
+        self.current = None;
+        true
+    }
+    fn queued(&self, pts: u64) -> bool {
+        self.pending.iter().any(|&(t, _)| t == pts)
+    }
     pub(super) fn seek(&mut self, n: usize, output_from: u64) -> Option<()> {
         self.current = None;
         self.ready.clear();
@@ -229,29 +246,36 @@ impl Stream {
         // MP4/MKV timeline rather than the SPS worst-case reorder depth.
         while self.input < index.entries.len()
             && self.pending.len() < self.limit
-            && (self.pending.len() < self.depth || !self.pending.contains(&wanted))
+            && (self.pending.len() < self.depth || !self.queued(wanted))
         {
+            if self.output_from != 0
+                && wanted <= self.output_from
+                && self.queued(self.output_from)
+                && self.queued(wanted)
+            {
+                break;
+            }
             let e = index.entries.get(self.input)?;
             if e.size > 16 * 1024 * 1024 {
                 return None;
             }
             let tick = index.composition.get(self.input).copied().unwrap_or(e.tick);
-            if tick < wanted || self.pending.contains(&tick) {
+            if tick < wanted || self.queued(tick) {
                 return None;
             }
             buf.resize(e.size as usize, 0);
             at(f, e.offset, buf)?;
             self.feeder
                 .submit(buf, e.key, tick, tick < self.output_from)?;
-            self.pending.push(tick);
+            self.pending.push((tick, tick >= self.output_from));
             self.input += 1;
         }
         if !self.drained && self.input == index.entries.len() {
             self.feeder.finish()?;
             self.drained = true;
         }
-        let slot = self.pending.iter().position(|&ts| ts == wanted)?;
-        if wanted < self.output_from {
+        let slot = self.pending.iter().position(|&(ts, _)| ts == wanted)?;
+        if !self.pending[slot].1 {
             self.pending.swap_remove(slot);
             return Some(());
         }
@@ -275,9 +299,7 @@ impl Stream {
             };
             let pts = output.metadata.pts?;
             if pts != wanted {
-                if !self.pending.contains(&pts)
-                    || self.ready.iter().any(|f| f.metadata.pts == Some(pts))
-                {
+                if !self.queued(pts) || self.ready.iter().any(|f| f.metadata.pts == Some(pts)) {
                     return None;
                 }
                 self.ready.push(output);
@@ -291,7 +313,7 @@ impl Stream {
                 return None;
             }
             self.pending.swap_remove(slot);
-            self.current = Some(frame);
+            self.current = (wanted >= self.output_from).then_some(frame);
             return Some(());
         }
     }

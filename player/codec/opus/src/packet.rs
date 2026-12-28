@@ -1,7 +1,7 @@
 use crate::Error;
 
 pub(crate) const MAX_FRAMES: usize = 48;
-pub(crate) const MAX_PACKET_SIZE: usize = 1500;
+const MAX_FRAME_SIZE: usize = 1275;
 pub(crate) const MAX_DURATION_SAMPLES_48K: usize = 5760; // 120 ms @ 48 kHz
 
 #[derive(Debug, Clone, Copy)]
@@ -36,12 +36,6 @@ impl<'a> ParsedPacket<'a> {
 pub(crate) fn parse_packet(packet: &[u8]) -> Result<ParsedPacket<'_>, Error> {
     if packet.is_empty() {
         return Err(Error::BadPacket);
-    }
-    if packet.len() > MAX_PACKET_SIZE {
-        return Err(Error::PacketTooLarge {
-            max: MAX_PACKET_SIZE,
-            got: packet.len(),
-        });
     }
 
     let toc = packet[0];
@@ -155,6 +149,17 @@ pub(crate) fn parse_packet(packet: &[u8]) -> Result<ParsedPacket<'_>, Error> {
         }
         _ => return Err(Error::BadPacket),
     };
+
+    // RFC 6716 §3.2.1 (R2) limits each frame, excluding padding. For CBR
+    // all lengths are equal. For VBR parse_size bounds every earlier frame
+    // to 255 * 4 + 255, leaving only the implicit final length to check.
+    let last_size = frames[frame_count - 1].len();
+    if last_size > MAX_FRAME_SIZE {
+        return Err(Error::FrameTooLarge {
+            max: MAX_FRAME_SIZE,
+            got: last_size,
+        });
+    }
 
     let total_samples_48k = samples_per_frame_48k.saturating_mul(frame_count);
     if total_samples_48k > MAX_DURATION_SAMPLES_48K {
@@ -343,6 +348,80 @@ mod tests {
         // This validates we use config low bits (toc>>3)&0x03, not toc bits 5..6.
         let toc = 19u8 << 3;
         assert_eq!(samples_per_frame_48k(toc), 960);
+    }
+
+    #[test]
+    fn frame_size_boundary_for_every_packing_mode() {
+        // 20 ms CELT. Each explicit VBR length is 255 * 4 + 255.
+        for (header, frames, grow) in [
+            (&[0xfc][..], 1, 1),
+            (&[0xfd][..], 2, 2),
+            (&[0xfe, 255, 255][..], 2, 1),
+            (&[0xff, 3][..], 3, 3),
+            (&[0xff, 0x83, 255, 255, 255, 255][..], 3, 1),
+        ] {
+            let mut packet = header.to_vec();
+            packet.resize(header.len() + frames * 1275, 0);
+            let parsed = parse_packet(&packet).unwrap();
+            assert_eq!(parsed.frame_count, frames);
+            assert!(parsed.frames().iter().all(|f| f.len() == 1275));
+            packet.resize(packet.len() + grow, 0);
+            assert!(matches!(
+                parse_packet(&packet),
+                Err(Error::FrameTooLarge {
+                    max: 1275,
+                    got: 1276
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn large_packets_still_enforce_duration_and_padding() {
+        let mut packet = vec![0xff, 6];
+        packet.resize(2 + 6 * 560, 0);
+        assert_eq!(
+            parse_packet(&packet).unwrap().samples_per_channel_48k(),
+            5760
+        );
+        packet[1] = 7;
+        packet.resize(2 + 7 * 560, 0);
+        assert!(matches!(parse_packet(&packet), Err(Error::BadPacket)));
+
+        let mut padded = vec![0xff, 0x41, 255, 255, 255, 255, 255, 255, 0];
+        padded.resize(9 + 6 * 254 + 2, 0);
+        assert_eq!(parse_packet(&padded).unwrap().frames()[0].len(), 2);
+        padded.truncate(padded.len() - 3);
+        assert!(matches!(parse_packet(&padded), Err(Error::BadPacket)));
+
+        // At 2.5 ms per frame, all 48 slots fit into 120 ms.
+        let mut shortest = vec![0xe7, 48];
+        shortest.resize(2 + 48 * 1275, 0);
+        assert_eq!(parse_packet(&shortest).unwrap().frame_count, 48);
+        shortest[1] = 49;
+        shortest.resize(2 + 49 * 1275, 0);
+        assert!(matches!(parse_packet(&shortest), Err(Error::BadPacket)));
+    }
+
+    #[test]
+    fn padded_60_ms_matches_three_individual_frames() {
+        // Three stereo 20 ms CELT silence frames with 1524 bytes of padding.
+        let mut packet = vec![0xff, 0x43, 255, 255, 255, 255, 255, 255, 0];
+        packet.extend([0xff, 0xfe].repeat(3));
+        packet.resize(packet.len() + 6 * 254, 0);
+        let mut packed = crate::OpusDecoder::new(48_000, 2).unwrap();
+        let mut single = crate::OpusDecoder::new(48_000, 2).unwrap();
+        let mut actual = vec![0; 2880 * 2];
+        let mut expected = vec![0; 2880 * 2];
+        assert_eq!(packed.decode(&packet, &mut actual, false).unwrap(), 2880);
+        for frame in expected.chunks_exact_mut(960 * 2) {
+            assert_eq!(
+                single.decode(&[0xfc, 0xff, 0xfe], frame, false).unwrap(),
+                960
+            );
+        }
+        assert_eq!(actual, expected);
+        assert_eq!(packed.final_range(), single.final_range());
     }
 
     #[test]

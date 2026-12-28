@@ -1,0 +1,22 @@
+OK reorder.mp4 stream 0 resident=true steady_frames=68 steady_fps=82.40 elapsed_ms=1564.93 frames=90
+OK reorder.mp4 mixed 0 seeks=12 median_ms=63.124 total_ms=809.199
+OK reorder.mp4 forward 0 seeks=12 median_ms=7.736 total_ms=108.987
+OK reorder.mp4 mixed 1 seeks=12 median_ms=63.715 total_ms=806.393
+OK reorder.mp4 forward 1 seeks=12 median_ms=5.285 total_ms=68.087
+OK reorder.mp4 mixed 2 seeks=12 median_ms=35.104 total_ms=448.617
+OK reorder.mp4 forward 2 seeks=12 median_ms=5.301 total_ms=67.545
+OK reorder.mp4 mixed 3 seeks=12 median_ms=35.175 total_ms=445.635
+OK reorder.mp4 forward 3 seeks=12 median_ms=5.266 total_ms=66.448
+OK reorder.mp4 mixed 4 seeks=12 median_ms=35.065 total_ms=444.322
+OK reorder.mp4 forward 4 seeks=12 median_ms=5.349 total_ms=67.610
+OK avc.mp4 stream 0 resident=true steady_frames=216 steady_fps=334.81 elapsed_ms=930.17 frames=240
+OK avc.mp4 mixed 0 seeks=12 median_ms=19.262 total_ms=224.923
+OK avc.mp4 forward 0 seeks=12 median_ms=8.650 total_ms=105.331
+OK avc.mp4 mixed 1 seeks=12 median_ms=19.150 total_ms=225.682
+OK avc.mp4 forward 1 seeks=12 median_ms=8.561 total_ms=104.106
+OK avc.mkv stream 0 resident=true steady_frames=216 steady_fps=335.18 elapsed_ms=924.01 frames=240
+OK avc.mkv mixed 0 seeks=12 median_ms=19.681 total_ms=230.217
+OK avc.mkv forward 0 seeks=12 median_ms=8.727 total_ms=106.098
+OK signed.mp4 stream 0 resident=true steady_frames=216 steady_fps=300.14 elapsed_ms=1007.18 frames=240
+OK signed.mp4 mixed 0 seeks=12 median_ms=19.398 total_ms=225.355
+OK signed.mp4 forward 0 seeks=12 median_ms=8.606 total_ms=104.599

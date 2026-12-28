@@ -137,10 +137,7 @@ fn thumbnail(video: &Video) -> Option<Pixmap> {
     } else {
         1
     };
-    let (full, matrix) = video
-        .vkweb
-        .as_ref()
-        .map_or((false, if h <= 576 { 6 } else { 1 }), |s| s.color());
+    let (full, matrix) = video.color();
     let pixels = nv.is_none().then(|| video.pixels());
     let sample = |x: usize, y: usize| -> Option<[u8; 3]> {
         if let Some(p) = nv {
@@ -252,13 +249,11 @@ impl Worker {
                         };
                         let entry = v.index.entries.get(n)?;
                         let seconds = v.index.seconds(entry.tick);
-                        // A previous hover may have been cancelled inside a GOP.
-                        // Rewind if its readback threshold would hide this request.
+                        // Advance the Vulkan readback threshold even for forward
+                        // motion so intermediate thumbnails stay on the device.
                         if n < v.next
-                            || v.vk.as_ref().is_some_and(|s| entry.tick < s.output_from)
-                            || v.vkweb
-                                .as_ref()
-                                .is_some_and(|s| entry.tick < s.output_from())
+                            || v.vk.is_some()
+                            || v.vkweb.is_some()
                             || (v.next < n && v.index.entries[v.next + 1..=n].iter().any(|e| e.key))
                         {
                             let tick = entry.tick;

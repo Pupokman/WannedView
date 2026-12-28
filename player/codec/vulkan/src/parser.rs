@@ -13,6 +13,7 @@ pub mod h264 {
     use super::nalu_splitter::NALUSplitter;
 
     pub use super::au_splitter::AccessUnit;
+    pub(crate) use super::nalu_parser::Slice;
     pub use super::nalu_parser::{Nalu, ParsedNalu};
     #[cfg(feature = "expose-parsers")]
     pub use h264_reader::nal as nal_types;

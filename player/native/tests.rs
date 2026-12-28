@@ -84,7 +84,7 @@ fn snapshot(v: &Track) -> Vec<u8> {
 fn timelines_and_samples() {
     let temp = Scratch::new("native-timeline");
     for (name, codec, pix, audio) in [
-        ("клип.mov", "qtrle", "argb", "pcm_s16le"),
+        ("РєР»РёРї.mov", "qtrle", "argb", "pcm_s16le"),
         ("rgb.mov", "qtrle", "rgb24", "pcm_s16be"),
         ("jpeg.mov", "mjpeg", "yuvj420p", "pcm_s16le"),
         ("jpeg.avi", "mjpeg", "yuvj420p", "pcm_s16le"),
@@ -839,7 +839,11 @@ fn check_tracks_20() {
         let (_, audio, mut sel) = open_tracks(&path.join(name)).expect(name);
         assert_eq!(sel.labels.len(), 2, "{name}");
         assert_eq!(sel.subtitles.len(), 2, "{name}");
-        assert!(sel.subtitles[0].1.to_str().unwrap().contains("Привет"));
+        assert!(sel.subtitles[0]
+            .1
+            .to_str()
+            .unwrap()
+            .contains("РџСЂРёРІРµС‚"));
         assert!(sel.subtitles[1].1.to_str().unwrap().contains("Hello"));
         let mut a = Track::Audio(audio.unwrap());
         let mut b = Track::Audio(sel.audio[1].take().unwrap());
@@ -906,6 +910,9 @@ fn check_hevc_20() {
 #[ignore = "WV_INPUT points to a local AVC clip, requires Vulkan Video"]
 fn vulkan_throughput() {
     let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    if std::env::var_os("WV_DEVICE_FRAMES").is_some() {
+        return vulkan_web();
+    }
     let started = std::time::Instant::now();
     let mut video = open(&path).unwrap().0;
     assert!(video.try_vulkan(), "No Vulkan AVC device");
@@ -980,15 +987,39 @@ fn check_visible_planes() {
 #[ignore = "WV_INPUT points to VP9/AV1/HEVC, WV_NV12 optionally supplies NV12 or raw P010"]
 fn vulkan_web() {
     let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
+    let local = std::env::var_os("WV_DEVICE_FRAMES").is_some();
+    let start = std::time::Instant::now();
     let mut v = open(&path).unwrap().0;
-    assert!(v.try_vulkan(), "web video Vulkan initialization failed");
+    assert!(
+        v.vulkan_output(local),
+        "web video Vulkan initialization failed"
+    );
     let mut reference = std::env::var_os("WV_NV12").map(|p| File::open(p).unwrap());
     let mut expected = vec![];
     let mut pts = 0.;
     let n = v.index.entries.len();
+    let warm = (n / 4).min(24);
+    let mut steady = start;
+    let mut front = None;
+    let mut staged = None;
     for i in 0..n {
+        if i == warm {
+            steady = std::time::Instant::now();
+        }
         assert_eq!(v.read(&mut pts), Some(1));
         assert_eq!(pts, v.index.seconds(v.index.entries[i].tick));
+        if local {
+            let current = v.vkweb.as_ref().unwrap().local_frame().expect("GPU frame");
+            // Hold the front and staged frame exactly as the player does.
+            // Neither can be recycled for the next submission.
+            for other in [&front, &staged].into_iter().flatten() {
+                assert!(!std::rc::Rc::ptr_eq(other, &current));
+            }
+            staged = front.replace(current);
+            if reference.is_none() {
+                continue;
+            }
+        }
         let frame = v
             .vkweb
             .as_ref()
@@ -1008,6 +1039,14 @@ fn vulkan_web() {
         }
         std::hint::black_box(frame);
     }
+    let elapsed = steady.elapsed().as_secs_f64();
+    eprintln!(
+        "resident={local} steady_frames={} steady_fps={:.2} elapsed_ms={:.2}",
+        n - warm,
+        (n - warm) as f64 / elapsed,
+        start.elapsed().as_secs_f64() * 1000.
+    );
+    drop((front, staged));
     assert_eq!(v.read(&mut pts), Some(0));
     if let Some(mut f) = reference {
         use std::io::{Seek, SeekFrom};
@@ -1137,12 +1176,19 @@ fn measure_seek() {
     let path = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
     let mut reference = std::env::var_os("WV_NV12").map(|p| File::open(p).unwrap());
     let mut v = open(&path).unwrap().0;
-    assert!(v.try_vulkan());
+    assert!(v.vulkan_output(std::env::var_os("WV_DEVICE_FRAMES").is_some()));
     let mut track = Track::Video(v);
     let count = track.index().entries.len();
     let mut elapsed = Vec::new();
     let mut scratch = vec![];
-    for pct in [0, 87, 39, 68, 24, 91, 17, 51, 78, 30, 59, 12, 94] {
+    // Continuous forward scrubbing exercises reuse of already decoded
+    // references. The default mix also checks backwards jumps and resets.
+    let targets = if std::env::var_os("WV_SCRUB").is_some() {
+        [0, 7, 15, 23, 31, 39, 47, 55, 63, 71, 79, 87, 95]
+    } else {
+        [0, 87, 39, 68, 24, 91, 17, 51, 78, 30, 59, 12, 94]
+    };
+    for pct in targets {
         let n = (count - 3) * pct / 100;
         let t = track.index().seconds(track.index().entries[n].tick);
         let start = std::time::Instant::now();

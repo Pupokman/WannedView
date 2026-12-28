@@ -107,6 +107,9 @@ impl App {
         if !p.active {
             return;
         }
+        let colors = theme::current();
+        let text = bgr(readable(colors.text, colors.panel));
+        let muted = bgr(colors.muted());
         let (x, y, width, step, n) = self.layout();
         let edge = x + width;
         let pad = self.unit(14);
@@ -125,21 +128,24 @@ impl App {
                 DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | DT_VCENTER | extra,
             );
         };
-        bar::boxfill(
-            d,
-            x - 3,
-            y - 3,
-            edge + 3,
-            y + step * (n as i32 + 1) + 3,
-            0x29221d,
-            20,
-        );
+        let border = mix(colors.panel, colors.text, 18);
+        for (inset, fill) in [(4, border), (3, colors.panel)] {
+            bar::boxfill(
+                d,
+                x - inset,
+                y - inset,
+                edge + inset,
+                y + step * (n as i32 + 1) + inset,
+                bgr(fill),
+                20,
+            );
+        }
         let s = if p.query.is_empty() {
             "Найти команду…"
         } else {
             &p.query
         };
-        draw(s, x + pad, edge - self.unit(100), y, 0xfaf6f3, 0);
+        draw(s, x + pad, edge - self.unit(100), y, text, 0);
         draw(
             &format!(
                 "{} / {}",
@@ -149,33 +155,25 @@ impl App {
             x,
             edge - pad,
             y,
-            0xcbbcb0,
+            muted,
             DT_RIGHT,
         );
         if p.found.is_empty() {
-            draw("Нет совпадений", x + pad, edge, y + step, 0xb8aaa0, 0)
+            draw("Нет совпадений", x + pad, edge, y + step, muted, 0)
         }
         let start = p.selected / n * n;
         for (j, idx) in p.found.iter().skip(start).take(n).enumerate() {
             let t = y + step * (1 + j as i32);
             let on = j + start == p.selected;
-            bar::boxfill(
-                d,
-                x,
-                t,
-                edge,
-                t + step,
-                if on { 0x423426 } else { 0x29221d },
-                8,
-            );
             if on {
+                bar::boxfill(d, x, t, edge, t + step, bgr(colors.button), 8);
                 bar::boxfill(
                     d,
                     x + 2,
                     t + self.unit(7),
                     x + self.unit(5),
                     t + step - self.unit(7),
-                    0xcfe251,
+                    bgr(colors.accent),
                     3,
                 );
             }
@@ -185,10 +183,19 @@ impl App {
                 x + pad,
                 x + width * 55 / 100,
                 t,
-                if on { 0xcfe251 } else { 0xf1ede8 },
+                if on {
+                    bgr(readable(colors.accent, colors.button))
+                } else {
+                    text
+                },
                 0,
             );
-            draw(en, x + width * 55 / 100, edge - pad, t, 0xbfb4a8, DT_RIGHT);
+            let hint = if on {
+                bgr(readable(colors.text, colors.button))
+            } else {
+                muted
+            };
+            draw(en, x + width * 55 / 100, edge - pad, t, hint, DT_RIGHT);
         }
     }
 }

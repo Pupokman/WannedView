@@ -1,4 +1,7 @@
-"""Compare Vulkan Video decode + NV12/P010 download on AVC, HEVC, VP9 and AV1. --cpu-web selects the older software test for VP9/AV1. Run a release test binary directly."""
+"""Compare Vulkan Video decoding with NV12/P010 download or --device-frames
+for device-local output. --cpu-web selects the older software test for VP9/AV1.
+Run a release test binary directly. Wall time includes process startup and exit.
+"""
 import os, sys, subprocess, re, time, csv, statistics, argparse
 from pathlib import Path
 
@@ -17,17 +20,19 @@ def windows_metrics(p):
         raise c.WinError()
     return round((times[2].value+times[3].value)/10000,2),round(mem.peak/1048576,2)
 
-def run(label,exe,clip,codec,hardware,fmt):
+def run(label,exe,clip,codec,hardware,fmt,resident=False):
     env=os.environ.copy()
-    for name in ['WV_NV12','WV_VERIFY','WV_DUMP']:
+    for name in ['WV_NV12','WV_VERIFY','WV_DUMP','WV_DEVICE_FRAMES']:
         env.pop(name,None)
     env['WV_INPUT']=str(clip.resolve())
+    if resident and label=='wv':
+        env['WV_DEVICE_FRAMES']='1'
     if label=='ffmpeg':
         args=['ffmpeg','-hide_banner','-v','error','-xerror','-nostdin','-progress','pipe:1','-nostats']
         if hardware:
             args += ['-hwaccel','vulkan','-hwaccel_output_format','vulkan']
         args += ['-i',str(clip),'-map','0:v:0','-an','-sn','-dn']
-        if hardware:
+        if hardware and not resident:
             args += ['-vf','hwdownload,format='+('p010le' if fmt=='yuv420p10le' else 'nv12')]
         args += ['-fps_mode','passthrough','-f','null','-']
     else:
@@ -46,7 +51,15 @@ def run(label,exe,clip,codec,hardware,fmt):
     if p.returncode or not matches:
         raise RuntimeError(output[-2000:])
     frames=int(matches[-1])
-    return frames, round(ms,2), round(1000*frames/ms,2),cpu,peak
+    stats = frames, round(ms,2), round(1000*frames/ms,2),cpu,peak
+    if not resident:
+        return stats
+    steady=''
+    if label=='wv':
+        m=re.search(r'resident=true steady_frames=(\d+) steady_fps=([\d.]+)',output)
+        if not m:raise RuntimeError('Missing device-local frame confirmation')
+        steady=float(m[2])
+    return (*stats,steady)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -56,13 +69,17 @@ def main():
     parser.add_argument('--cpu-web',action='store_true')
     parser.add_argument('--rounds',type=int,default=5)
     parser.add_argument('--csv',default='vulkan.csv')
+    parser.add_argument('--device-frames',action='store_true',
+        help='AVC, HEVC, AV1 and VP9. Keep frames on the GPU in both engines. No --before or --cpu-web.')
     opts=parser.parse_args()
+    if opts.device_frames and (opts.before or opts.cpu_web):
+        parser.error('Use a separate host-output run for legacy builds and CPU decoders.')
     engines=[('wv',opts.test),('ffmpeg',None)]
     if opts.before:
         engines.append(('before',opts.before))
     with open(opts.csv,'x',newline='') as f:
         out=csv.writer(f)
-        out.writerow(['file','codec','run','engine','frames','wall_ms','fps','cpu_ms','peak_working_set_MiB'])
+        out.writerow(['file','codec','run','engine','frames','wall_ms','fps','cpu_ms','peak_working_set_MiB']+(['wv_steady_fps'] if opts.device_frames else []))
         for clip in opts.clips:
             codec=subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=codec_name','-of','csv=p=0',str(clip)],text=True).strip()
             if codec not in ('h264','vp9','av1','hevc'):raise ValueError(codec)
@@ -75,7 +92,7 @@ def main():
             count=None
             for i in range(opts.rounds+1):
                 for name,exe in engines:
-                    numbers=run(name,exe,clip,codec,hardware,fmt)
+                    numbers=run(name,exe,clip,codec,hardware,fmt,opts.device_frames)
                     if count is None:count=numbers[0]
                     if count!=numbers[0]:raise ValueError((clip,name,numbers,count))
                     if i:

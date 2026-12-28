@@ -13,12 +13,23 @@ use crate::backends::vulkan::{
 
 use super::{Device, Instance};
 
+// Owned by a single buffer, including while it is parked in the pool.
+// Mapping a coherent allocation is independent of device access. We borrow
+// its bytes only before submission or after completion, never in flight.
+struct Mapping(std::ptr::NonNull<u8>);
+// SAFETY: Moving the handle cannot invalidate the mapping. Access to memory
+// requires exclusive ownership or a completed, immutable MappedFrame.
+unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
+
+type IdleBuffer = (u64, vk::Buffer, vk::DeviceMemory, Option<Mapping>);
+
 // Dedicated zero-offset bindings. Recycle only completed readback buffers
 // with exactly the same size, usage and queue family on this device.
 pub(crate) struct Allocator {
     props: vk::PhysicalDeviceMemoryProperties,
     pub(crate) device: Arc<Device>,
-    idle: Mutex<Vec<(u64, vk::Buffer, vk::DeviceMemory)>>,
+    idle: Mutex<Vec<IdleBuffer>>,
 }
 
 impl Allocator {
@@ -65,11 +76,11 @@ impl Allocator {
                 .map(|p| p.cast())
         }
     }
-    unsafe fn unmap_memory(&self, memory: &mut vk::DeviceMemory) {
-        unsafe { self.device.unmap_memory(*memory) }
-    }
-    fn free_buffer(&self, b: vk::Buffer, m: vk::DeviceMemory) {
+    fn free_buffer(&self, b: vk::Buffer, m: vk::DeviceMemory, mapping: Option<Mapping>) {
         unsafe {
+            if mapping.is_some() {
+                self.device.unmap_memory(m);
+            }
             self.device.destroy_buffer(b, None);
             self.device.free_memory(m, None);
         }
@@ -84,8 +95,8 @@ impl Allocator {
 impl Drop for Allocator {
     fn drop(&mut self) {
         let list = std::mem::take(self.idle.get_mut().unwrap_or_else(|p| p.into_inner()));
-        for (_, b, m) in list {
-            self.free_buffer(b, m);
+        for (_, b, m, mapping) in list {
+            self.free_buffer(b, m, mapping);
         }
     }
 }
@@ -124,12 +135,8 @@ impl Drop for MemoryAllocation {
 // pool until the consumer releases the last borrow and drops this owner.
 pub struct MappedFrame {
     buffer: Buffer,
-    ptr: std::ptr::NonNull<u8>,
     len: usize,
 }
-// The mapped range is immutable and belongs exclusively to this object.
-// GPU completion precedes construction. No submission reuses it until Drop.
-unsafe impl Send for MappedFrame {}
 impl MappedFrame {
     pub(crate) unsafe fn completed(
         mut buffer: Buffer,
@@ -138,24 +145,15 @@ impl MappedFrame {
         if len as u64 != buffer.size || !buffer.reusable || len > isize::MAX as usize {
             return Err(vk::Result::ERROR_MEMORY_MAP_FAILED.into());
         }
-        let ptr = unsafe { buffer.allocator.map_memory(&mut buffer.allocation)? };
-        let ptr = std::ptr::NonNull::new(ptr).ok_or(vk::Result::ERROR_MEMORY_MAP_FAILED)?;
-        Ok(Self { buffer, ptr, len })
+        buffer.mapped()?;
+        Ok(Self { buffer, len })
     }
 }
 impl std::ops::Deref for MappedFrame {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-    }
-}
-impl Drop for MappedFrame {
-    fn drop(&mut self) {
-        unsafe {
-            self.buffer
-                .allocator
-                .unmap_memory(&mut self.buffer.allocation)
-        }
+        let ptr = self.buffer.mapping.as_ref().unwrap().0;
+        unsafe { std::slice::from_raw_parts(ptr.as_ptr(), self.len) }
     }
 }
 
@@ -218,7 +216,9 @@ impl DecodeInputBuffer {
         size: u64,
         profile: &H264DecodeProfileInfo,
     ) -> Result<(), VulkanDecoderError> {
-        debug_assert!(data.len() as u64 <= size);
+        if data.len() as u64 > size || size > isize::MAX as u64 {
+            return Err(VulkanCommonError::from(vk::Result::ERROR_INITIALIZATION_FAILED).into());
+        }
 
         if self.capacity < size {
             let new_capacity = size.max(2 * self.capacity);
@@ -226,11 +226,12 @@ impl DecodeInputBuffer {
             self.capacity = new_capacity;
         }
 
+        let mem = self.buffer.mapped()?.as_ptr();
+        // This pool returns only completed submissions. Initialize the
+        // aligned tail as well, so it cannot contain an earlier slice.
         unsafe {
-            let mem = self.allocator.map_memory(&mut self.buffer.allocation)?;
-            let slice = std::slice::from_raw_parts_mut(mem.cast(), data.len());
-            slice.copy_from_slice(data);
-            self.allocator.unmap_memory(&mut self.buffer.allocation);
+            std::ptr::copy_nonoverlapping(data.as_ptr(), mem, data.len());
+            std::ptr::write_bytes(mem.add(data.len()), 0, size as usize - data.len());
         }
 
         Ok(())
@@ -454,6 +455,7 @@ fn image_usage_to_wgpu_texture_usages(usage: vk::ImageUsageFlags) -> wgpu::Textu
 pub(crate) struct Buffer {
     pub(crate) buffer: vk::Buffer,
     allocation: vk::DeviceMemory,
+    mapping: Option<Mapping>,
     size: u64,
     reusable: bool,
     allocator: Arc<Allocator>,
@@ -467,6 +469,16 @@ pub(crate) enum TransferDirection {
 }
 
 impl Buffer {
+    fn mapped(&mut self) -> Result<std::ptr::NonNull<u8>, VulkanCommonError> {
+        if let Some(m) = &self.mapping {
+            return Ok(m.0);
+        }
+        let address = unsafe { self.allocator.map_memory(&mut self.allocation)? };
+        let ptr = std::ptr::NonNull::new(address).ok_or(vk::Result::ERROR_MEMORY_MAP_FAILED)?;
+        self.mapping = Some(Mapping(ptr));
+        Ok(ptr)
+    }
+
     pub(crate) fn new_decode(
         allocator: Arc<Allocator>,
         size: u64,
@@ -544,10 +556,11 @@ impl Buffer {
                     .position(|item| item.0 == size)
                     .map(|i| pool.swap_remove(i))
             };
-            if let Some((_, buffer, allocation)) = cached {
+            if let Some((_, buffer, allocation, mapping)) = cached {
                 return Ok(Self {
                     buffer,
                     allocation,
+                    mapping,
                     allocator,
                     size,
                     reusable,
@@ -578,12 +591,13 @@ impl Buffer {
             }
         };
         if let Err(e) = unsafe { d.bind_buffer_memory(buffer, allocation, 0) } {
-            allocator.free_buffer(buffer, allocation);
+            allocator.free_buffer(buffer, allocation, None);
             return Err(e.into());
         }
         Ok(Self {
             buffer,
             allocation,
+            mapping: None,
             allocator,
             size,
             reusable,
@@ -601,25 +615,22 @@ impl Buffer {
     ) -> Result<Vec<u8>, VulkanCommonError> {
         let output;
         unsafe {
-            let memory = self.allocator.map_memory(&mut self.allocation)?;
-            let memory_slice = std::slice::from_raw_parts_mut(memory.add(offset), size);
+            let memory = self.mapped()?.as_ptr();
+            let memory_slice = std::slice::from_raw_parts(memory.add(offset), size);
             output = memory_slice.to_vec();
-            self.allocator.unmap_memory(&mut self.allocation);
         }
 
         Ok(output)
     }
 
     fn copy_data_into(&mut self, data: &[u8]) -> Result<(), VulkanCommonError> {
-        if self.transfer_direction != TransferDirection::MemToGpu {
+        if self.transfer_direction != TransferDirection::MemToGpu || data.len() as u64 > self.size {
             return Err(VulkanCommonError::UploadToImproperBuffer);
         }
 
         unsafe {
-            let mem = self.allocator.map_memory(&mut self.allocation)?;
-            let slice = std::slice::from_raw_parts_mut(mem.cast(), data.len());
-            slice.copy_from_slice(data);
-            self.allocator.unmap_memory(&mut self.allocation);
+            let mem = self.mapped()?.as_ptr();
+            std::ptr::copy_nonoverlapping(data.as_ptr(), mem, data.len());
         }
 
         Ok(())
@@ -637,11 +648,12 @@ impl Drop for Buffer {
             if pool.len() < 3
                 && self.size + pool.iter().map(|item| item.0).sum::<u64>() <= 24 * 1024 * 1024
             {
-                pool.push((self.size, self.buffer, self.allocation));
+                pool.push((self.size, self.buffer, self.allocation, self.mapping.take()));
                 return;
             }
         }
-        self.allocator.free_buffer(self.buffer, self.allocation);
+        self.allocator
+            .free_buffer(self.buffer, self.allocation, self.mapping.take());
     }
 }
 
@@ -1029,6 +1041,7 @@ fn transfer_roundtrip() {
                 .unwrap();
             if let Some(handle) = previous {
                 assert_eq!(handle, dst.buffer);
+                assert!(dst.mapping.is_some());
             }
             previous = Some(dst.buffer);
             let cmds = dev

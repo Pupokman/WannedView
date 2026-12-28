@@ -1,9 +1,26 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-mod media;
 #[cfg(windows)]
 mod desktop;
+mod media;
+#[path = "../player/theme.rs"]
+mod theme;
 fn main() {
-    if let Some(p) = std::env::args_os().nth(1) { if media::play(std::path::Path::new(&p)){return;} }
+    #[cfg(windows)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--interface-colors")
+    {
+        desktop::colors::run();
+        return;
+    }
+    if let Some(p) = std::env::args_os().nth(1) {
+        if media::play_files(
+            std::path::Path::new(&p),
+            &std::env::args_os().skip(2).collect::<Vec<_>>(),
+        ) {
+            return;
+        }
+    }
     #[cfg(windows)]
     desktop::run();
     #[cfg(not(windows))]

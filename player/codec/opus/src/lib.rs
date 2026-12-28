@@ -251,7 +251,7 @@ impl From<Error> for OpusError {
         match value {
             Error::InvalidSampleRate(_) => Self::InvalidArgument("sample_rate"),
             Error::InvalidChannels(_) => Self::InvalidArgument("channels"),
-            Error::PacketTooLarge { .. } | Error::BadPacket => Self::InvalidPacket,
+            Error::FrameTooLarge { .. } | Error::BadPacket => Self::InvalidPacket,
             Error::OutputTooSmall { .. } => Self::BufferTooSmall,
             Error::NotImplemented => Self::InternalError,
         }

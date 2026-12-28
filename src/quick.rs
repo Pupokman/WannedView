@@ -74,7 +74,9 @@ pub fn quick_view(
         return display(i, target, cancel);
     };
     let mut hash = DefaultHasher::new();
-    (i, stamp, target, 1u8).hash(&mut hash);
+    // Older JPEG previews cached coded dimensions even after EXIF rotation.
+    let version = if ext(&i.path) == "png" { 1u8 } else { 2 };
+    (i, stamp, target, version).hash(&mut hash);
     let key = hash.finish();
     let path = root.join(format!("{:02x}.frame", key % SLOTS));
     if let Some(pic) = cached(&path, key, target) {

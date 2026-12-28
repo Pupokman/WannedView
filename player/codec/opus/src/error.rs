@@ -4,7 +4,7 @@ use core::fmt;
 pub enum Error {
     InvalidSampleRate(u32),
     InvalidChannels(u8),
-    PacketTooLarge { max: usize, got: usize },
+    FrameTooLarge { max: usize, got: usize },
     OutputTooSmall { needed: usize, got: usize },
     BadPacket,
     NotImplemented,
@@ -15,8 +15,8 @@ impl fmt::Display for Error {
         match self {
             Error::InvalidSampleRate(fs) => write!(f, "invalid Opus output sample rate: {fs}"),
             Error::InvalidChannels(ch) => write!(f, "invalid Opus channel count: {ch}"),
-            Error::PacketTooLarge { max, got } => {
-                write!(f, "Opus packet too large (max {max}, got {got})")
+            Error::FrameTooLarge { max, got } => {
+                write!(f, "Opus frame too large (max {max}, got {got})")
             }
             Error::OutputTooSmall { needed, got } => {
                 write!(f, "output buffer too small: needed {needed}, got {got}")

@@ -214,4 +214,7 @@ pub const COMMANDS: &[(&str, usize, &str)] = &[
     ("Scroll up", 246, "Прокрутка вверх"),
     ("Scroll down", 247, "Прокрутка вниз"),
     ("Window mode", 248, "Обычное окно"),
+    ("Interface colors", 249, "Цвета интерфейса"),
+    ("Before / After   Shift+B", 250, "До / После   Shift+B"),
+    ("Pixel difference   Shift+D", 251, "Разница пикселей   Shift+D"),
 ];

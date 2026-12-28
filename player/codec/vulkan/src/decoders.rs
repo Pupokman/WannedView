@@ -19,6 +19,9 @@ mod wgpu_api;
 pub use wgpu_api::*;
 
 pub(crate) trait VideoDecoderBackend: Send {
+    fn advance_output(&mut self, _pts: u64) -> bool {
+        false
+    }
     fn process_event_bytes(
         &mut self,
         event: DecoderEvent<'_, AccessUnit>,
@@ -83,6 +86,12 @@ pub struct BytesDecoderH264 {
 }
 
 impl BytesDecoderH264 {
+    /// Suppress downloads before this PTS for future submissions only.
+    /// Callers must still collect output from already submitted pictures.
+    pub fn advance_output(&mut self, pts: u64) -> bool {
+        self.backend.advance_output(pts)
+    }
+
     /// The decoded frames are sent via the callback provided at creation.
     ///
     /// If [`DecoderParameters::max_in_flight_submissions`](crate::parameters::DecoderParameters::max_in_flight_submissions)

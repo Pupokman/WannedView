@@ -1,4 +1,8 @@
+mod audio_fx;
 mod captions;
+mod preferences;
+mod session;
+use session::{Move, Positions, Queue};
 mod mjpeg;
 mod music;
 mod native;
@@ -10,6 +14,7 @@ mod qtrle;
 mod scale420;
 #[cfg(target_arch = "x86_64")]
 mod software_rgb;
+mod theme;
 #[cfg(windows)]
 mod track_menu;
 mod wave;
@@ -36,7 +41,7 @@ impl Drop for Track {
     }
 }
 fn string(s: &str) -> CString {
-    CString::new(s).unwrap()
+    CString::new(s).unwrap_or_else(|_| CString::new(s.replace('\0', "")).unwrap())
 }
 fn stamp(t: f64) -> String {
     let s = t as u64;
@@ -45,7 +50,18 @@ fn stamp(t: f64) -> String {
 fn clamp(t: f64, total: f64) -> f64 {
     t.clamp(0., if total > 0. { total } else { f64::MAX })
 }
+#[cfg(test)]
 unsafe fn play(path: &Path) -> Result<(), &'static str> {
+    let _display = native::vkweb::DisplayLifetime;
+    let mut queue = Queue::load(vec![path.to_owned()]).ok_or("Нет файла")?;
+    play_one(path, &mut queue, &mut preferences::Audio::load()).map(|_| ())
+}
+unsafe fn play_one(
+    path: &Path,
+    queue: &mut Queue,
+    equalizer: &mut preferences::Audio,
+) -> Result<Move, &'static str> {
+    let mut next = Move::Stop;
     let opened = Instant::now();
     let mut first_picture = None;
     let mut clock_start = None;
@@ -66,7 +82,9 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
     let mut rust_container = false;
     let mut tracks = native::Selection::default();
     let mut active = 0usize;
-    if let Some((v, a, choices)) = open_choices(path) {
+    // A successfully opened music stream already owns its parser and decoder.
+    // Avoid probing the same album track as a movie as well.
+    if let Some((v, a, choices)) = music.is_none().then(|| open_choices(path)).flatten() {
         tracks = choices;
         video = Track(v);
         audio = Track(a);
@@ -83,9 +101,15 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         .as_ref()
         .map_or_else(|| duration(video.0).max(duration(audio.0)), |m| m.length);
     total = tracks.total.unwrap_or(total);
-    let ten = hw && has_video && rust_container && request_ten(video.0);
-    if init_player(file.as_ptr(), if ten { 2 } else { has_video as i32 }) == 0 {
+    let vulkan_screen = hw && has_video && rust_container && request_vulkan_screen(video.0);
+    if init_player(file.as_ptr(), video.0, vulkan_screen) == 0 {
         return Err("Не удалось создать окно");
+    }
+    if queue.full && has_video {
+        fullscreen();
+    }
+    if queue.on_top {
+        pin_window(true);
     }
     if hw && rust_container {
         select_acceleration(video.0);
@@ -116,9 +140,13 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
     if !sound && !has_video {
         return Err("Нет устройства вывода звука");
     }
-    let mut subs = captions::external(path);
+    let mut subs = if has_video {
+        captions::external(path)
+    } else {
+        Vec::new()
+    };
     let mut selected = usize::from(!subs.is_empty());
-    let external_count = subs.len();
+    let mut external_count = subs.len();
     subs.append(&mut tracks.subtitles);
     let mut offset = 0i32;
     set_delay(offset);
@@ -153,8 +181,12 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
     let mut stage_peak = 0.0f64;
     let mut pos = 0.;
     let mut target = 0.;
-    let mut volume = 100;
-    let mut previous = 100;
+    let mut volume = queue.volume;
+    let mut previous = queue.previous;
+    let mut positions = Positions::open(path, total);
+    let mut resume = positions.resume;
+    let english = theme::english();
+    set_marks(&positions.marks, total);
     let mut paused = false;
     let mut dirty = true;
     let mut ui = true;
@@ -278,7 +310,7 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 last_refill = Instant::now();
             }
         }
-        let mut jump = None;
+        let mut jump = resume.take();
         if key != 0 {
             last = Instant::now();
             // Plain motion over the image need not invalidate a staged frame.
@@ -292,19 +324,169 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 '[' => 301,
                 ']' => 302,
                 'k' => 303,
+                'P' => 410,
+                'N' => 411,
+                'n' => 412,
+                'l' => 413,
+                'i' => 414,
+                ',' => 415,
+                '/' => 416,
+                'x' if sound => {
+                    500 + (preferences::PROFILES
+                        .iter()
+                        .position(|&v| v == audio_fx::preset())
+                        .unwrap_or(0)
+                        + 1)
+                        % 5
+                }
+                _ if key == ffi::SDLK_F11 as i32 => 418,
                 _ => 0,
             };
             #[cfg(windows)]
-            if matches!(action, 'p' | 'T' | 'J') && has_video {
+            if action == 'p' || (matches!(action, 'T' | 'J') && has_video) {
                 pause_audio(1);
                 let before = Instant::now();
-                command = track_menu::show(&tracks.labels, active, &subs, selected, offset, action);
+                if action == 'p' {
+                    queue.expand();
+                }
+                command = track_menu::show(
+                    &tracks.labels,
+                    active,
+                    &subs,
+                    selected,
+                    offset,
+                    action,
+                    has_video,
+                    queue,
+                    &positions,
+                    sound,
+                );
                 start += before.elapsed();
                 if started && !paused {
                     pause_audio(0)
                 }
             }
+            #[cfg(windows)]
+            if command == track_menu::COLORS || key == ffi::SDLK_F12 as i32 {
+                if let Err(error) = theme::edit() {
+                    alert(string(&format!("Не удалось открыть настройки цвета. {error}")).as_ptr());
+                }
+            }
+            let mut files = if action == 'D' {
+                take_drop()
+            } else {
+                Vec::new()
+            };
+            #[cfg(windows)]
+            if matches!(action, 'O' | 'S') || matches!(command, 419 | 420) {
+                pause_audio(1);
+                let before = Instant::now();
+                if action == 'S' || command == 420 {
+                    if let Some(path) = track_menu::save_playlist_as() {
+                        queue.expand();
+                        if let Err(e) = queue.save_list(&path) {
+                            let msg = if english {
+                                "Cannot save the local .m3u8 playlist"
+                            } else {
+                                "Не удалось сохранить локальный список .m3u8"
+                            };
+                            alert(string(&format!("{msg}. {e}")).as_ptr());
+                        }
+                    }
+                } else {
+                    files = track_menu::choose_files();
+                }
+                start += before.elapsed();
+                if started && !paused {
+                    pause_audio(0);
+                }
+            }
+            if !files.is_empty() {
+                let mut first = None;
+                for file in files.drain(..) {
+                    if has_video && captions::is_subtitle(&file) {
+                        if let Some(track) = captions::one(&file) {
+                            if external_count < 32 && subs.len() < 99 {
+                                subs.insert(external_count, track);
+                                external_count += 1;
+                                command = 200 + external_count;
+                                offset = 0;
+                                set_delay(0);
+                            }
+                        } else {
+                            alert(
+                                string(if english {
+                                    "Cannot read subtitles. Check the file format and encoding."
+                                } else {
+                                    "Не удалось прочитать субтитры. Проверьте формат и кодировку."
+                                })
+                                .as_ptr(),
+                            );
+                        }
+                    } else if let Some(i) = queue.append(&file) {
+                        first.get_or_insert(i);
+                    }
+                }
+                if let Some(i) = first {
+                    next = Move::Go(i);
+                    break;
+                }
+            }
             match command {
+                410 | 411 => {
+                    queue.expand();
+                    if let Some(i) = queue.neighbor(command == 411) {
+                        next = Move::Go(i);
+                        break;
+                    }
+                }
+                412 => {
+                    if !queue.auto {
+                        queue.expand();
+                    }
+                    queue.auto = !queue.auto;
+                    if queue.auto {
+                        queue.repeat = false;
+                    }
+                }
+                413 => queue.repeat = !queue.repeat,
+                414 if total > 0. => {
+                    if positions.toggle(pos).is_err() {
+                        alert(
+                            string(if english {
+                                "Cannot save bookmark. Up to 32 per file."
+                            } else {
+                                "Не удалось сохранить закладку. До 32 на файл."
+                            })
+                            .as_ptr(),
+                        );
+                    }
+                    set_marks(&positions.marks, total);
+                }
+                415 | 416 => jump = positions.jump(pos, command == 416),
+                417 => jump = Some(0.),
+                418 => {
+                    queue.on_top = !queue.on_top;
+                    pin_window(queue.on_top);
+                }
+                500..=505 | 600..=751 if sound => {
+                    if let Err(e) = equalizer.command(command) {
+                        eprintln!("Audio settings: {e}");
+                    }
+                }
+                800..=831 => {
+                    jump = positions
+                        .marks
+                        .get(command - 800)
+                        .map(|&ms| ms as f64 / 1000.)
+                }
+                i if i >= 1000
+                    && i - 1000 != queue.at
+                    && queue.files.get(i - 1000).is_some_and(|p| p.is_file()) =>
+                {
+                    next = Move::Go(i - 1000);
+                    break;
+                }
                 100..=123 if sound && command - 100 != active => {
                     let changed = switch_audio(audio.0, &mut tracks, &mut active, command - 100);
                     eprintln!("audio_selected={} changed={changed}", active + 1);
@@ -342,8 +524,14 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 }
                 _ => {}
             }
+            let old_volume = volume;
             match action {
                 'q' => break,
+                'E' if total > 0. => jump = Some((total - 10.).max(0.)),
+                '{' => jump = Some(pos - 30.),
+                '}' => jump = Some(pos + 30.),
+                '(' => jump = Some(pos - 1.),
+                ')' => jump = Some(pos + 1.),
                 'f' => fullscreen(),
                 ' ' => {
                     paused = !paused;
@@ -367,7 +555,7 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 }
                 '+' => volume = (volume + 5).min(100),
                 '-' => volume = (volume - 5).max(0),
-                'v' => volume = (fraction.clamp(0., 1.) * 100.) as i32,
+                'v' => volume = (fraction.clamp(0., 1.) * 100.).round() as i32,
                 'm' => {
                     if volume == 0 {
                         volume = previous
@@ -395,6 +583,11 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                     step = true
                 }
                 _ => {}
+            }
+            queue.volume = volume;
+            queue.previous = previous;
+            if volume == 0 && old_volume != 0 {
+                audio_fx::reset();
             }
         }
         if let Some(x) = scrubbing() {
@@ -446,6 +639,7 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 if complete {
                     total = duration(video.0).max(duration(audio.0));
                     tracks.total = None;
+                    set_marks(&positions.marks, total);
                     #[cfg(test)]
                     eprintln!("indexed_ms={}", opened.elapsed().as_millis());
                     begin_preview(video.0, path);
@@ -726,7 +920,7 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         }
         if dirty {
             let before = Instant::now();
-            if staged && !ten_active() {
+            if staged && !vulkan_screen_active() {
                 stage.present();
             } else if !draw(video.0, pos, total, paused as i32, ui as i32, volume) {
                 return Err("Ошибка вывода видео");
@@ -760,6 +954,28 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         if second != pos as u64 || (key != 0 && key != 'u' as i32 && key != 'r' as i32) {
             second = pos as u64;
             let mut label = String::new();
+            if queue.files.len() > 1 {
+                label.push_str(&format!(" · {}/{}", queue.at + 1, queue.files.len()));
+            }
+            if queue.repeat {
+                label.push_str(if english {
+                    " · Repeat"
+                } else {
+                    " · Повтор"
+                });
+            } else if queue.auto {
+                label.push_str(if english {
+                    " · Auto"
+                } else {
+                    " · Дальше"
+                });
+            }
+            if sound && audio_fx::preset() != audio_fx::Preset::Off {
+                label.push_str(&format!(
+                    " · EQ {}",
+                    preferences::name(audio_fx::preset(), english)
+                ));
+            }
             if let Some(m) = &music {
                 if let Some(codec) = m.name() {
                     label.push_str(&format!(" · {codec}"))
@@ -769,15 +985,23 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                     music::Format::Int32 => "S32",
                     music::Format::Float => "F32",
                 };
+                let (hz, ch) = if english {
+                    ("Hz", "ch")
+                } else {
+                    ("Гц", "кан.")
+                };
                 label.push_str(&format!(
-                    " · {} Гц · {} · {} кан.",
+                    " · {} {hz} · {format} · {} {ch}",
                     m.rate,
-                    format,
                     m.channels()
                 ));
             }
             if tracks.indexing() {
-                label.push_str(&format!("  · Чтение MKV {}%", tracks.progress()));
+                label.push_str(&format!(
+                    "  · {} MKV {}%",
+                    if english { "Reading" } else { "Чтение" },
+                    tracks.progress()
+                ));
             }
             if let Some(codec) = codec_name(audio.0) {
                 let layout = match local_sound(audio.0).map(|a| a.1) {
@@ -788,19 +1012,38 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 label.push_str(&format!(" · {codec} → PCM {layout}"));
             }
             if tracks.labels.len() > 1 {
-                label.push_str(&format!("  Аудио {}/{}", active + 1, tracks.labels.len()))
+                label.push_str(&format!(
+                    "  {} {}/{}",
+                    if english { "Audio" } else { "Аудио" },
+                    active + 1,
+                    tracks.labels.len()
+                ))
             }
             if selected > 0 {
                 label.push_str(&format!(
-                    "  Субтитры {}/{} {offset:+} мс",
+                    "  {} {}/{} {offset:+} {}",
+                    if english {
+                        "Subtitles"
+                    } else {
+                        "Субтитры"
+                    },
                     selected,
-                    subs.len()
+                    subs.len(),
+                    if english { "ms" } else { "мс" }
                 ))
             }
-            if ten_active() {
-                label.push_str(" · 10 бит");
-            } else if ten {
-                label.push_str(" · вывод 8 бит");
+            if output_bits() == 10 {
+                label.push_str(if english {
+                    " · 10-bit"
+                } else {
+                    " · 10 бит"
+                });
+            } else if vulkan_screen {
+                label.push_str(if english {
+                    " · 8-bit output"
+                } else {
+                    " · вывод 8 бит"
+                });
             }
             title(
                 string(&format!(
@@ -866,6 +1109,7 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
                 base = pos;
                 start = Instant::now();
             } else {
+                next = Move::End;
                 break;
             }
         }
@@ -906,24 +1150,59 @@ unsafe fn play(path: &Path) -> Result<(), &'static str> {
         };
     }
     #[cfg(test)]
-    eprintln!("output_bits={}", if ten_active() { 10 } else { 8 });
+    eprintln!("output_bits={}", output_bits());
     eprintln!("timed_frames={paced_count} late_frames={late_count} over_1ms={over_one} max_early_ms={:.4} max_delay_ms={:.4}",ahead*1000.,peak_present*1000.);
     eprintln!("frames={frames} audio_blocks={audio_blocks} duration={total:.3} rust_audio={rust_audio} rust_extra={extra_frames} rust_mjpeg={jpeg_frames} rust_qtrle={qtrle_frames} rust_container={rust_container} rust_bitmap={bitmap_frames} rust_h264={avc_frames} rust_av1={av1_frames} rust_vp9={vp9_frames} nvdec={nv_frames} nvdec_vram={direct_nv} d3d11_h264={d3d_frames} vulkan_h264={vk_frames} vulkan_av1={vk_av1} vulkan_vp9={vk_vp9} vulkan_hevc={vk_hevc} underruns={underruns} max_late_ms={:.2} decode_ms={:.2} draw_ms={:.2} upload_ms={:.2} wait_over_ms={:.2} first_ms={:.2} clock_ms={:.2} present_late_ms={:.2} peak_frame={worst_picture} over_33ms={late_presentations} staged={staged_count} stage_peak_ms={:.2}",peak_late*1000.,worst_decode*1000.,worst_draw*1000.,worst_upload*1000.,worst_event*1000.,first_picture.unwrap_or_default()*1000.,clock_start.unwrap_or_default()*1000.,peak_present*1000.,stage_peak*1000.);
-    Ok(())
+    if has_video {
+        queue.full = is_full();
+    }
+    if let Err(error) = positions.save(delayed_seek.unwrap_or(pos), total, next == Move::End) {
+        eprintln!("Resume: {error}");
+    }
+    Ok(next)
+}
+fn play_queue(input: Vec<std::path::PathBuf>) -> Result<(), &'static str> {
+    let _display = native::vkweb::DisplayLifetime;
+    let mut queue = Queue::load(input).ok_or("В списке нет доступных локальных файлов")?;
+    let mut eq = preferences::Audio::load();
+    loop {
+        let file = queue.files[queue.at].clone();
+        let result = unsafe { play_one(&file, &mut queue, &mut eq) };
+        unsafe { finish() }
+        let how = match result {
+            Ok(v) => v,
+            Err(e) if queue.auto && !queue.repeat && queue.at + 1 < queue.files.len() => {
+                eprintln!("{} — {e}", file.display());
+                Move::End
+            }
+            Err(e) => return Err(e),
+        };
+        if !queue.advance(how) {
+            return Ok(());
+        }
+    }
 }
 fn main() {
-    let Some(file) = std::env::args_os().nth(1) else {
+    let input = std::env::args_os()
+        .skip(1)
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    if input.is_empty() {
         return;
-    };
-    let result = unsafe { play(Path::new(&file)) };
-    if let Err(e) = result {
+    }
+    if let Err(e) = play_queue(input) {
         eprintln!("{e}");
         unsafe { alert(string(e).as_ptr()) }
+        std::process::exit(1);
     }
-    unsafe { finish() }
-    if result.is_err() {
-        std::process::exit(1)
-    }
+}
+#[test]
+#[ignore = "WV_INPUT must be a local playlist"]
+fn playlist_check() {
+    play_queue(vec![std::path::PathBuf::from(
+        std::env::var_os("WV_INPUT").unwrap(),
+    )])
+    .unwrap();
 }
 #[test]
 fn bounds() {

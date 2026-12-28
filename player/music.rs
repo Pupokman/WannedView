@@ -1,3 +1,4 @@
+mod au;
 use std::{fs::File, path::Path};
 use symphonia::core::{
     codecs::{Decoder, DecoderOptions},
@@ -339,6 +340,7 @@ impl Stream {
     }
 }
 enum Source {
+    Au(au::Audio),
     Indexed(Box<crate::native::lossless::FileAudio>),
     Wave(crate::wave::Wave),
     Stream(Stream),
@@ -355,6 +357,17 @@ impl Music {
         Self::open_mode(path, true)
     }
     pub fn open_mode(path: &Path, high: bool) -> Option<Self> {
+        let ext = path.extension()?;
+        if ext.eq_ignore_ascii_case("au") || ext.eq_ignore_ascii_case("snd") {
+            let a = au::Audio::open(path, high)?;
+            return Some(Self {
+                format: a.format,
+                rate: a.rate,
+                length: a.duration(),
+                channels: a.channels,
+                source: Source::Au(a),
+            });
+        }
         if let Some(a) = crate::native::lossless::FileAudio::open(path, high) {
             return Some(Self {
                 format: if a.wide { Format::Int32 } else { Format::Int16 },
@@ -364,7 +377,7 @@ impl Music {
                 source: Source::Indexed(Box::new(a)),
             });
         }
-        if path.extension()?.eq_ignore_ascii_case("wav") {
+        if ext.eq_ignore_ascii_case("wav") {
             if let Some(w) = crate::wave::Wave::open(path) {
                 return Some(Self {
                     format: if high { w.format() } else { Format::Int16 },
@@ -390,6 +403,7 @@ impl Music {
     }
     pub fn seek(&mut self, t: f64) -> bool {
         match &mut self.source {
+            Source::Au(a) => a.seek(t),
             Source::Indexed(a) => a.seek(t),
             Source::Stream(s) => s.seek(t),
             Source::Wave(w) => w.seek(t),
@@ -397,6 +411,7 @@ impl Music {
     }
     fn block(&mut self, volume: i32) -> Result<Option<&[i16]>, ()> {
         let samples = match &mut self.source {
+            Source::Au(a) => a.block()?,
             Source::Indexed(_) => return Err(()),
             Source::Wave(w) => w.block()?,
             Source::Stream(s) => s.block()?,
@@ -407,11 +422,11 @@ impl Music {
         crate::pcm16::gain(block, volume);
         Ok(Some(block))
     }
-    pub fn name(&self) -> Option<&'static str> {
-        if let Source::Indexed(a) = &self.source {
-            a.name()
-        } else {
-            None
+    pub fn name(&self) -> Option<&str> {
+        match &self.source {
+            Source::Au(a) => Some(&a.name),
+            Source::Indexed(a) => a.name(),
+            _ => None,
         }
     }
     pub fn configure(&mut self, ch: u8) {
@@ -437,6 +452,7 @@ impl Music {
             }));
         }
         match &mut self.source {
+            Source::Au(a) => a.wide_block(volume),
             Source::Indexed(_) => unreachable!(),
             Source::Wave(w) => w.wide_block(volume),
             Source::Stream(s) => {
@@ -465,6 +481,31 @@ impl Music {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sun_audio_extension_metadata_and_seek() {
+        let path = std::env::temp_dir().join(format!("wv-sun-{}.SND", std::process::id()));
+        let mut file = b".snd".to_vec();
+        let tags = b"Title=Tone\nArtist=Studio\0";
+        file.extend(
+            [24 + tags.len() as u32, 8, 3, 8000, 2]
+                .into_iter()
+                .flat_map(u32::to_be_bytes),
+        );
+        file.extend(tags);
+        file.extend(
+            [100i16, -100, 200, -200]
+                .into_iter()
+                .flat_map(i16::to_be_bytes),
+        );
+        std::fs::write(&path, file).unwrap();
+        let mut m = Music::open(&path).unwrap();
+        assert_eq!(m.name(), Some("AU PCM 16 · Studio · Tone"));
+        assert_eq!((m.rate, m.channels(), m.length), (8000, 2, 2. / 8000.));
+        assert!(m.seek(1. / 8000.));
+        assert_eq!(m.block(50).unwrap().unwrap(), [100, -100]);
+        drop(m);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn wave_seek_volume() {
         let path = std::env::temp_dir().join(format!("wv-{}.wav", std::process::id()));

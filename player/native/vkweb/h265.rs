@@ -286,7 +286,13 @@ pub(super) struct Parser {
     headers: [Vec<u8>; 3],
 }
 impl Parser {
-    pub(super) fn open(cfg: &Config, w: u32, h: u32, depth: usize) -> Option<(Gpu, Box<Self>)> {
+    pub(super) fn open(
+        cfg: &Config,
+        w: u32,
+        h: u32,
+        depth: usize,
+        local: bool,
+    ) -> Option<(Gpu, Box<Self>)> {
         let mut headers: [Vec<u8>; 3] = Default::default();
         let mut nals = cfg
             .prefix
@@ -419,9 +425,9 @@ impl Parser {
                 s.pic_width_in_luma_samples,
                 s.pic_height_in_luma_samples,
                 ten,
-                None,
-                Some(&add),
+                super::gpu::Headers::Hevc(&add),
                 depth,
+                local,
             )
         }
         .map_err(|e| {
@@ -488,8 +494,12 @@ impl Parser {
                 return None;
             }
             self.offsets.push(self.packet.len() as u32);
-            self.packet.extend_from_slice(&[0, 0, 1]);
-            self.packet.extend_from_slice(nal);
+            // Still parse the slice and update the RPS, but skip Annex B
+            // assembly for disposable pictures preceding the seek target.
+            if !g.preroll || kind >= 16 || kind & 1 != 0 {
+                self.packet.extend_from_slice(&[0, 0, 1]);
+                self.packet.extend_from_slice(nal);
+            }
         }
         let nal = first?;
         let kind = nal[0] >> 1;

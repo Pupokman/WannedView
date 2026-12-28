@@ -6,7 +6,7 @@ pub(super) struct Popup {
     pub(super) thumbs: Option<Thumbnails>,
     image: Option<Pixmap>,
     texture: *mut SDL_Texture,
-    key: Option<(u32, u32, u32, Option<usize>)>,
+    key: Option<Preview>,
 }
 impl Popup {
     pub(super) unsafe fn release(&mut self) {
@@ -23,6 +23,7 @@ impl Popup {
         x: f64,
         time: f64,
         wide: bool,
+        theme: Theme,
     ) {
         let frame = self.thumbs.as_ref().and_then(|t| t.image());
         let scale = w as f32 / l.width;
@@ -43,62 +44,25 @@ impl Popup {
         if pw < 1 || ph < 1 || pw as i32 >= w || ph as i32 >= bottom {
             return;
         }
-        let key = (
-            pw,
-            ph,
-            time as u32,
-            self.thumbs
+        let key = Preview {
+            theme,
+            scale,
+            wide,
+            time: time as u32,
+            bounds: (bw, bh),
+            frame_size: (fw, fh),
+            index: self
+                .thumbs
                 .as_ref()
                 .filter(|_| fh > 0.)
                 .and_then(|t| t.current),
-        );
+        };
         let changed = self.key != Some(key);
         if changed {
             let Some(mut img) = Pixmap::new(pw, ph) else {
                 return;
             };
-            let mut outer = PathBuilder::new();
-            let r = 9.;
-            outer.move_to(r, 1.);
-            outer.line_to(bw - r, 1.);
-            outer.quad_to(bw - 1., 1., bw - 1., r);
-            outer.line_to(bw - 1., bh - r);
-            outer.quad_to(bw - 1., bh - 1., bw - r, bh - 1.);
-            outer.line_to(r, bh - 1.);
-            outer.quad_to(1., bh - 1., 1., bh - r);
-            outer.line_to(1., r);
-            outer.quad_to(1., 1., r, 1.);
-            outer.close();
-            let path = outer.finish();
-            let mut c = Canvas {
-                img: &mut img,
-                tr: Transform::from_scale(scale, scale),
-            };
-            c.path(path.clone(), [17, 24, 36], 0.);
-            c.path(path, [132, 154, 180], 1.);
-            c.tr = Transform::from_row(scale, 0., 0., scale, 0., (bh - 46.) * scale);
-            c.clock(bw / 2., time as u32, wide, WHITE);
-            if let Some(f) = frame.filter(|_| fh > 0.) {
-                let tr = Transform::from_row(
-                    fw * scale / f.width() as f32,
-                    0.,
-                    0.,
-                    fh * scale / f.height() as f32,
-                    (bw - fw) * scale / 2.,
-                    4. * scale,
-                );
-                img.draw_pixmap(
-                    0,
-                    0,
-                    f.as_ref(),
-                    &tiny_skia::PixmapPaint {
-                        quality: tiny_skia::FilterQuality::Bilinear,
-                        ..Default::default()
-                    },
-                    tr,
-                    None,
-                );
-            }
+            key.paint(&mut img, frame);
             if self
                 .image
                 .as_ref()
@@ -116,7 +80,7 @@ impl Popup {
             - pw as i32 / 2)
             .clamp(0, w - pw as i32);
         let top = (bottom - ph as i32 - (9. * scale).round() as i32).max(0);
-        if ten_active() {
+        if vulkan_screen_active() {
             SCREEN.with(|s| s.borrow_mut().as_mut().unwrap().tooltip(left, top, img));
         } else {
             let upload = changed || self.texture.is_null();
@@ -157,5 +121,99 @@ impl Popup {
                 },
             );
         }
+    }
+}
+
+// The preview cache stores the finished tooltip, including its frame and time label.
+#[derive(Clone, Copy, PartialEq)]
+struct Preview {
+    theme: Theme,
+    scale: f32,
+    wide: bool,
+    time: u32,
+    bounds: (f32, f32),
+    frame_size: (f32, f32),
+    index: Option<usize>,
+}
+impl Preview {
+    fn paint(self, img: &mut Pixmap, frame: Option<&Pixmap>) {
+        let Self {
+            theme,
+            scale,
+            wide,
+            time,
+            bounds: (bw, bh),
+            frame_size: (fw, fh),
+            ..
+        } = self;
+        let mut outer = PathBuilder::new();
+        let r = 9.;
+        outer.move_to(r, 1.);
+        outer.line_to(bw - r, 1.);
+        outer.quad_to(bw - 1., 1., bw - 1., r);
+        outer.line_to(bw - 1., bh - r);
+        outer.quad_to(bw - 1., bh - 1., bw - r, bh - 1.);
+        outer.line_to(r, bh - 1.);
+        outer.quad_to(1., bh - 1., 1., bh - r);
+        outer.line_to(1., r);
+        outer.quad_to(1., 1., r, 1.);
+        outer.close();
+        let path = outer.finish();
+        let mut c = Canvas {
+            img,
+            theme,
+            tr: Transform::from_scale(scale, scale),
+        };
+        c.path(path.clone(), theme.button, 0.);
+        c.path(path, theme.rail, 1.);
+        c.tr = Transform::from_row(scale, 0., 0., scale, 0., (bh - 46.) * scale);
+        c.clock(bw / 2., time, wide, readable(theme.text, theme.button));
+        if let Some(f) = frame.filter(|_| fh > 0.) {
+            let tr = Transform::from_row(
+                fw * scale / f.width() as f32,
+                0.,
+                0.,
+                fh * scale / f.height() as f32,
+                (bw - fw) * scale / 2.,
+                4. * scale,
+            );
+            img.draw_pixmap(
+                0,
+                0,
+                f.as_ref(),
+                &tiny_skia::PixmapPaint {
+                    quality: tiny_skia::FilterQuality::Bilinear,
+                    ..Default::default()
+                },
+                tr,
+                None,
+            );
+        }
+    }
+}
+
+#[test]
+fn theme_changes_tooltip_without_recoloring_frame() {
+    let mut frame = Pixmap::new(80, 48).unwrap();
+    frame.fill(Color::from_rgba8(93, 172, 20, 255));
+    let first = Preview {
+        theme: Theme::default(),
+        scale: 1.,
+        wide: false,
+        time: 65,
+        bounds: (88., 82.),
+        frame_size: (80., 48.),
+        index: Some(65),
+    };
+    let mut other = first;
+    other.theme.button = [253, 187, 109];
+    assert!(first != other);
+    for preview in [first, other] {
+        let mut result = Pixmap::new(88, 82).unwrap();
+        preview.paint(&mut result, Some(&frame));
+        let center = (28 * 88 + 44) * 4;
+        let label = (57 * 88 + 12) * 4;
+        assert_eq!(&result.data()[center..center + 4], &frame.data()[..4]);
+        assert_eq!(&result.data()[label..label + 3], preview.theme.button);
     }
 }

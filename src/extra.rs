@@ -255,13 +255,16 @@ fn pdf_offsets() {
     assert_eq!(&v[n..n + 4], b"xref");
 }
 pub fn logo(size: u32) -> RgbaImage {
+    logo_on(size, [17, 20, 25])
+}
+pub fn logo_on(size: u32, background: [u8; 3]) -> RgbaImage {
     let mut img = image::load_from_memory_with_format(include_bytes!("logo.png"), F::Png)
         .unwrap()
         .into_rgba8();
     for p in img.pixels_mut() {
         let a = p[3] as u32;
-        for (v, b) in p.0.iter_mut().zip([17, 20, 25]) {
-            *v = ((*v as u32 * a + b * (255 - a) + 127) / 255) as u8
+        for (v, b) in p.0.iter_mut().zip(background) {
+            *v = ((*v as u32 * a + b as u32 * (255 - a) + 127) / 255) as u8
         }
         p[3] = 255;
     }
@@ -269,10 +272,18 @@ pub fn logo(size: u32) -> RgbaImage {
 }
 #[test]
 fn logo_dpi() {
+    let light = logo_on(96, [240, 242, 248]);
+    assert_eq!(light[(0, 0)].0, [240, 242, 248, 255]);
     for n in [96, 120, 144, 192, 240, 288, 384] {
         let v = logo(n);
         assert_eq!(v.dimensions(), (n, n));
         assert_eq!(v[(0, 0)].0, [17, 20, 25, 255]);
+        if n == 96 {
+            // The source mark is slightly translucent even in the middle.
+            for (a, b) in v[(48, 48)].0.into_iter().zip(light[(48, 48)].0) {
+                assert!(a.abs_diff(b) <= 4);
+            }
+        }
         assert!(v.pixels().any(|p| p[2] > 220 && p[1] > 155 && p[0] < 60));
     }
 }

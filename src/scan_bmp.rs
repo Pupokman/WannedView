@@ -7,7 +7,11 @@ pub(super) fn file(item: &Item, cancel: &dyn Fn() -> bool) -> Res<Pic> {
     let len = f.metadata()?.len();
     decode(&mut f, len, cancel)
 }
-pub(super) fn decode(f: &mut (impl Read + Seek), len: u64, cancel: &dyn Fn() -> bool) -> Res<Pic> {
+pub(super) fn decode(
+    f: &mut (impl Read + Seek + Send),
+    len: u64,
+    cancel: &dyn Fn() -> bool,
+) -> Res<Pic> {
     let mut hdr = [0; 54];
     f.read_exact(&mut hdr)?;
     let u = |i| u32::from_le_bytes(hdr[i..i + 4].try_into().unwrap());
@@ -30,15 +34,9 @@ pub(super) fn decode(f: &mut (impl Read + Seek), len: u64, cancel: &dyn Fn() -> 
     }
     f.seek(SeekFrom::Start(offset))?;
     let mut out = RgbaImage::new(w, h);
-    let mut rows = out.as_mut().chunks_exact_mut(w as usize * 4);
     let block = (512 * 1024 / stride).max(1).min(h as usize);
-    let mut buf = vec![0; block * stride];
-    while rows.len() != 0 {
-        if cancel() {
-            return Err("cancelled".into());
-        }
-        let data = &mut buf[..block.min(rows.len()) * stride];
-        f.read_exact(data)?;
+    let mut rows = out.as_mut().chunks_exact_mut(w as usize * 4);
+    let mut convert = |data: &[u8]| -> Res<()> {
         for line in data.chunks_exact(stride) {
             let dst = if signed < 0 {
                 rows.next()
@@ -48,6 +46,33 @@ pub(super) fn decode(f: &mut (impl Read + Seek), len: u64, cancel: &dyn Fn() -> 
             .ok_or("BMP rows")?;
             bgr(&line[..w as usize * c], c, dst);
         }
+        Ok(())
+    };
+    let mut buf = vec![0; block * stride];
+    if stride * h as usize >= 4 << 20 {
+        stream::pipeline(
+            stride * h as usize,
+            buf,
+            |data| Ok(f.read_exact(data)?),
+            |mut blocks| {
+                for _ in (0..h as usize).step_by(block) {
+                    if cancel() {
+                        return Err("cancelled".into());
+                    }
+                    convert(blocks.next()?)?;
+                }
+                Ok(())
+            },
+        )?;
+        return Ok(still(out));
+    }
+    for start in (0..h as usize).step_by(block) {
+        if cancel() {
+            return Err("cancelled".into());
+        }
+        let data = &mut buf[..block.min(h as usize - start) * stride];
+        f.read_exact(data)?;
+        convert(data)?;
     }
     Ok(still(out))
 }

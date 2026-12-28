@@ -1,5 +1,7 @@
 #[path = "explorer.rs"]
 mod explorer;
+#[path = "compare_view.rs"]
+mod compare_view;
 #[path = "gpu.rs"]
 mod gpu;
 #[path = "home.rs"]
@@ -8,6 +10,7 @@ mod home;
 mod lang;
 #[path = "palette.rs"]
 mod palette;
+use crate::theme::{self, bgr, mix, readable};
 use image::{imageops, RgbaImage};
 use std::{
     cell::RefCell,
@@ -61,7 +64,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             PostMessageW(h, REDRAW, 0, 0);
             return 0;
         }
+        theme::CHANGED => {
+            if theme::receive(w, l) {
+                theme::title(windows::Win32::Foundation::HWND(h));
+                PostMessageW(h, REDRAW, 0, 0);
+            }
+            return 0;
+        }
         WM_DESTROY => {
+            theme::unlisten(windows::Win32::Foundation::HWND(h));
             PostQuitMessage(0);
             return 0;
         }
@@ -139,9 +150,35 @@ fn popup(h: HWND, msg: &str) {
         );
     }
 }
-const HELP:&str="Ctrl+K   Поиск всех команд\nCtrl+V   Вставить кадр     Shift+ПКМ   Копировать цвет\nM   Motion Photo     Shift+M   Извлечь MP4\nF7   Предпросмотр печати     F8   Назначить клавишу\nG   Галерея     S   Слайд-шоу     D   Избранное\nCtrl+F   Поиск     Ctrl+Z / Ctrl+Y   Отмена / повтор\nCtrl+T   Новая вкладка     Ctrl+Tab   Сменить вкладку\nCtrl+O   Открыть файл или архив\nCtrl+S   Сохранить с резервной копией\nCtrl+Shift+S   Сохранить как\nCtrl+C   Копировать изображение\nCtrl+Shift+C   Копировать путь\n← / →   Листать папку или архив\nHome / End   Первый или последний\nКолесо   Масштаб под курсором\nЛевая кнопка   Перетаскивание\n0 / 1   Вписать / 100%\nR / Shift+R   Повернуть\nH / V   Отразить\nB   Закрепить кадр слева для сравнения\nПробел   Пауза анимации\nF5   Перечитать файл\nF11 / двойной щелчок   Полный экран\nEsc   Выйти из полноэкранного режима\n\nВидео   ПКМ — дорожки, T — звук, J — субтитры\n[ и ] — сдвиг субтитров, K — сброс\n\nПоворот и отражение применяются к текущему кадру. Оригинал остаётся на диске.";
+const HELP_EN: &str = "Ctrl+K   Find commands
+Ctrl+V   Paste an image     Shift+right-click   Copy color
+M   Play Motion Photo     Shift+M   Extract MP4
+F7   Print preview     F8   Assign shortcut
+G   Gallery     S   Slideshow     D   Favorites
+Ctrl+F   Search     Ctrl+Z / Ctrl+Y   Undo / redo
+Ctrl+T   New tab     Ctrl+Tab   Switch tabs
+Ctrl+O   Open a file or archive
+Ctrl+S   Save with backup     Ctrl+Shift+S   Save as
+Ctrl+C   Copy image     Ctrl+Shift+C   Copy path
+← / →   Browse files     Home / End   First / last
+Mouse wheel   Zoom at cursor     Drag   Pan
+0 / 1   Fit / 100%     R / Shift+R   Rotate     H / V   Flip
+B   Pin the current image for comparison
+Shift+B   Before / After     Shift+H   Rotate the divider
+Shift+D   RGBA difference ×8     Esc   Exit comparison
+Space   Pause animation     F5   Reload
+F11 / double-click   Fullscreen     Esc   Exit fullscreen
+F12   Interface colors
+
+Video   Right-click for tracks, T for audio, J for subtitles
+[ and ]   Adjust subtitle timing     K   Reset
+
+Rotation and flip affect the current frame. The file on disk stays unchanged.";
+const HELP:&str="Ctrl+K   Поиск всех команд\nCtrl+V   Вставить кадр     Shift+ПКМ   Копировать цвет\nM   Motion Photo     Shift+M   Извлечь MP4\nF7   Предпросмотр печати     F8   Назначить клавишу\nG   Галерея     S   Слайд-шоу     D   Избранное\nCtrl+F   Поиск     Ctrl+Z / Ctrl+Y   Отмена / повтор\nCtrl+T   Новая вкладка     Ctrl+Tab   Сменить вкладку\nCtrl+O   Открыть файл или архив\nCtrl+S   Сохранить с резервной копией\nCtrl+Shift+S   Сохранить как\nCtrl+C   Копировать изображение\nCtrl+Shift+C   Копировать путь\n← / →   Листать папку или архив\nHome / End   Первый или последний\nКолесо   Масштаб под курсором\nЛевая кнопка   Перетаскивание\n0 / 1   Вписать / 100%\nR / Shift+R   Повернуть\nH / V   Отразить\nB   Закрепить кадр слева для сравнения\nShift+B   До / После     Shift+H   Повернуть границу\nShift+D   Разница пикселей RGBA ×8     Esc   Выйти из сравнения\nПробел   Пауза анимации\nF5   Перечитать файл\nF11 / двойной щелчок   Полный экран\nF12   Цвета интерфейса\nEsc   Выйти из полноэкранного режима\n\nВидео   ПКМ — дорожки, T — звук, J — субтитры\n[ и ] — сдвиг субтитров, K — сброс\n\nПоворот и отражение применяются к текущему кадру. Оригинал остаётся на диске.";
 #[path = "tools.rs"]
 mod actions;
+#[path = "colors.rs"]
+pub(crate) mod colors;
 #[path = "bar.rs"]
 mod bar;
 #[repr(C)]
@@ -292,6 +329,7 @@ fn encode(path: &std::path::Path, buf: &RgbaImage) -> Res<Vec<u8>> {
 }
 type Stamp = Option<(std::time::SystemTime, u64)>;
 enum Reply {
+    Compared(std::sync::Weak<()>, Option<compare_view::Report>),
     Adjacent(u64, Item, Arc<Pic>),
     Status(u64, String),
     Written(Item, Result<String, String>),
@@ -421,6 +459,7 @@ struct App {
     cache: Cache,
     shown: Option<Surface>,
     pin: Option<Surface>,
+    comparison: Option<compare_view::Preview>,
     zoom: f64,
     pan: (i32, i32),
     drag: Option<(i32, i32)>,
@@ -435,6 +474,9 @@ struct App {
 }
 impl App {
     fn new(h: HWND) -> Self {
+        Self::with_tools(h, actions::prefs())
+    }
+    fn with_tools(h: HWND, tools: actions::Tools) -> Self {
         let (tx, rx) = channel();
         let gallery_work: Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>> =
             Default::default();
@@ -461,7 +503,7 @@ impl App {
             previous: None,
             ahead: 0,
             palette: Default::default(),
-            tools: actions::prefs(),
+            tools,
             h,
             gpu: Default::default(),
             loader: Loader::new(tx.clone(), h as usize),
@@ -478,6 +520,7 @@ impl App {
             cache: Cache::default(),
             shown: None,
             pin: None,
+            comparison: None,
             zoom: 0.,
             pan: (0, 0),
             drag: None,
@@ -588,6 +631,7 @@ impl App {
         if index >= self.list.len() {
             return;
         }
+        unsafe { self.end_comparison() }
         if self.tools.strip {
             if self.tools.start != index / 12 * 12 || self.tools.thumbs.is_empty() {
                 self.page(index)
@@ -751,6 +795,7 @@ impl App {
     fn receive(&mut self) {
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
+                Reply::Compared(ticket, report) => self.comparison_ready(ticket, report),
                 Reply::Adjacent(n, k, p) if n == self.tools.opt.side_gen && self.tools.opt.side => {
                     self.cache.put(k.clone(), k.stamp(), p.clone());
                     self.pin = Some(Surface::new(p, self.light));
@@ -954,7 +999,7 @@ impl App {
     }
     fn area(&self) -> (i32, i32, i32) {
         let (w, h) = self.size();
-        let x = if self.pin.is_some() && !self.tools.blink {
+        let x = if self.pin.is_some() && !self.tools.blink && self.comparison.is_none() {
             w / 2
         } else {
             0
@@ -1033,6 +1078,12 @@ impl App {
         if !matches!(id,100..=107|130..=134|230..=237) {
             self.tools.panel = 0;
         }
+        if id == 249 {
+            if let Err(error) = theme::edit() {
+                popup(h, &format!("Не удалось открыть настройки цвета. {error}"));
+            }
+            return;
+        }
         if !matches!(id,238|1|4..=7|10..=15|17|19|20|25|30|31|40|44|45|46|100..=107|130..=134|230..=237)
             && self.shown.as_ref().is_some_and(|s| s.pic.source.is_some())
         {
@@ -1054,6 +1105,13 @@ impl App {
             self.tools.opt.side = false;
             self.tools.opt.side_gen += 1;
             self.tools.opt.base = None;
+        }
+        if matches!(id, 18 | 71..=73 | 109 | 116..=118 | 186 | 198..=200) {
+            self.end_comparison();
+        }
+        if matches!(id, 250 | 251) {
+            self.start_comparison(id);
+            return;
         }
         if matches!(id,21..=24|55..=70|87|152|160..=181|229) {
             self.tools.opt.base = None;
@@ -1084,7 +1142,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
 20=>{self.cache.clear();actions::clear_thumbs()},
 21..=24|40..=248=>{self.tool(id);if self.tools.strip&&matches!(id,44|45|48..=54|78..=80|96|156|182..=185){self.page(self.index);self.tools.gallery=false}},
 25=>if let(Some(i),Some(s))=(self.item(),&self.shown){let(w,y)=s.native_dims();popup(h,&format!("{}\n{} × {} px\n{}\n{}",i.name(),w,y,i.path.display(),metadata(i)))},
-30=>popup(h,HELP),31=>popup(h,"Wanned View   /   8.0.0\n\nФото, видео и музыка\nWindows x64   ·   Rust\n\nWanned   ·   GPL v3"),_=>{}
+30=>popup(h,if self.tools.lang=="en" { HELP_EN } else { HELP }),31=>popup(h,concat!("Wanned View   /   ", env!("CARGO_PKG_VERSION"), "\n\nФото, видео и музыка\nWindows x64   ·   Rust\n\nWanned   ·   GPL v3")),_=>{}
 }
         if matches!(id,46|89|97|116|143..=147|188|189|191|195..=197|211..=226) {
             self.tools.persist()
@@ -1156,6 +1214,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     Some((p.x, p.y)),
                 )
             }
+            WM_LBUTTONDBLCLK if self.divider_hit(x, y) => self.center_divider(),
             WM_LBUTTONDBLCLK if !self.is_home() && y < self.area().2 => self.command(16),
             WM_RBUTTONUP | WM_LBUTTONDOWN
                 if self.tools.picker || (m == WM_RBUTTONUP && GetKeyState(16) < 0) =>
@@ -1214,6 +1273,8 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     if i < self.tools.start + 12 {
                         self.select(i)
                     }
+                } else if self.divider_hit(x, y) {
+                    self.grab_divider(x, y);
                 } else if self.nav_at(x, y) != 0 {
                     self.command(self.nav_at(x, y))
                 } else if self.shown.is_none() {
@@ -1224,11 +1285,22 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                 }
             }
             WM_LBUTTONUP => {
+                self.drag_divider(x, y);
+                self.release_divider();
                 self.drag = None;
                 ReleaseCapture();
             }
-            WM_CAPTURECHANGED => self.drag = None,
+            WM_CAPTURECHANGED => {
+                self.release_divider();
+                self.drag = None;
+            }
             WM_MOUSEMOVE => {
+                if self.drag_divider(x, y) {
+                    return;
+                }
+                if self.drag.is_none() && self.divider_hit(x, y) {
+                    self.divider_cursor();
+                }
                 let vis = self.bar_visible();
                 let (px, py) = self.tools.opt.mouse;
                 self.tools.opt.mouse = (x, y);
@@ -1351,7 +1423,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     46 => 78,
                     8 if shift => 159,
                     8 => 158,
-                    27 if self.tools.hidden => 135,
+                    27 if self.tools.hidden && self.comparison.is_none() => 135,
                     120 => 135,
                     38 | 40 => {
                         self.pan.1 += if w == 38 {
@@ -1375,11 +1447,16 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                         return;
                     }
                     27 if self.tools.gallery => 40,
+                    27 if self.comparison.is_some() => {
+                        self.end_comparison();
+                        return;
+                    }
                     27 if self.tools.slide != 0 => 42,
                     48..=53 if ctrl => 90 + w - 48,
                     87 if ctrl => 98,
                     71 => 40,
                     70 if ctrl => 41,
+                    68 if shift && !ctrl => 251,
                     68 => 43,
                     83 if !ctrl => 42,
                     90 if ctrl => 55,
@@ -1412,8 +1489,10 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     187 | 107 => 14,
                     189 | 109 => 15,
                     122 => 16,
+                    123 => 249,
                     27 if self.full.is_some() => 16,
                     32 => 17,
+                    66 if shift && !ctrl => 250,
                     66 => 18,
                     82 => {
                         if shift {
@@ -1422,6 +1501,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                             21
                         }
                     }
+                    72 if shift && !ctrl && self.comparison_id() == 250 => 213,
                     72 => 23,
                     86 if ctrl => 87,
                     86 => 24,
@@ -1467,6 +1547,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
         if w < 1 || h < 1 {
             return;
         }
+        let colors = theme::current();
         if !self.is_home() {
             home::release();
         }
@@ -1497,10 +1578,10 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
         if hw.is_none() {
             fill(
                 0,
-                if self.shown.is_some() && !self.tools.opt.constrain {
+                if self.shown.is_some() && !self.tools.gallery && !self.tools.opt.constrain {
                     self.tools.opt.color
                 } else {
-                    0x191411
+                    bgr(colors.panel)
                 },
             );
         }
@@ -1598,7 +1679,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
         };
         if !self.tools.gallery {
             if let Some(s) = &self.pin {
-                if !self.tools.blink {
+                if !self.tools.blink && self.comparison.is_none() {
                     if self.tools.sync {
                         draw(s, 0, x - 1, self.scale(), self.pan)
                     } else {
@@ -1616,19 +1697,21 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                 let Some(k) = self.list.get(idx) else { break };
                 let l = (i % 4) as i32 * cw;
                 let top = (i / 4) as i32 * ch;
-                bar::boxfill(
-                    d,
-                    l + 4,
-                    top + 4,
-                    l + cw - 4,
-                    top + ch - 4,
-                    if idx == self.index {
-                        0x50412a
-                    } else {
-                        0x26211d
-                    },
-                    12,
-                );
+                let card = if idx == self.index {
+                    bar::boxfill(
+                        d,
+                        l + 2,
+                        top + 2,
+                        l + cw - 2,
+                        top + ch - 2,
+                        bgr(colors.accent),
+                        14,
+                    );
+                    mix(colors.button, colors.accent, 18)
+                } else {
+                    colors.button
+                };
+                bar::boxfill(d, l + 4, top + 4, l + cw - 4, top + ch - 4, bgr(card), 12);
                 if let Some(Some(v)) = self.tools.thumbs.get(i) {
                     draw(
                         v,
@@ -1644,7 +1727,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     top + ch - self.unit(33),
                     l + cw - 8,
                     top + ch - 4,
-                    0xf0e8e4,
+                    bgr(readable(colors.text, card)),
                     true,
                 )
             }
@@ -1654,6 +1737,8 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                 (self.tools.start + 12).min(self.list.len()),
                 self.list.len()
             )
+        } else if let Some(text) = self.paint_comparison(d, w, b, &draw) {
+            status = text;
         } else if let Some(s) = &self.shown {
             let s = if self.tools.blink && self.tools.phase {
                 self.pin.as_ref().unwrap_or(s)
@@ -1694,7 +1779,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     b / 2 - self.unit(24),
                     w - 10,
                     b / 2 + self.unit(24),
-                    0xf4ede4,
+                    bgr(readable(colors.text, colors.panel)),
                     true,
                 );
             }
@@ -1706,14 +1791,14 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
             self.bar(d);
         } else if b < h {
             let mut b = b;
-            fill(b, 0x191411);
+            fill(b, bgr(colors.panel));
             if self.tools.strip && !self.tools.gallery {
                 let cw = w / 12;
                 let sh = self.unit(90);
                 for (j, s) in self.tools.thumbs.iter().enumerate() {
                     let l = j as i32 * cw;
                     if self.tools.start + j == self.index {
-                        bar::boxfill(d, l, b, l + cw, b + sh, 0xcfe251, 8)
+                        bar::boxfill(d, l, b, l + cw, b + sh, bgr(colors.accent), 8)
                     }
                     if let Some(s) = s {
                         let (u, v) = s.dims();
@@ -1756,7 +1841,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                 b,
                 w - 12,
                 b + self.unit(34),
-                0xc9bab0,
+                bgr(colors.muted()),
                 false,
             );
             self.bar(d);
@@ -1764,7 +1849,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
         if self.tools.opt.hover_nav {
             let (mx, my) = self.tools.opt.mouse;
             let id = self.nav_at(mx, my);
-            if id != 0 {
+            if id != 0 && !self.divider_hit(mx, my) {
                 let l = if id == 10 {
                     self.unit(8)
                 } else {
@@ -1776,7 +1861,7 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     b / 2 - 25,
                     l + self.unit(40),
                     b / 2 + 25,
-                    0x36302a,
+                    bgr(colors.hover),
                     16,
                 );
                 label(
@@ -1785,20 +1870,20 @@ SetWindowPos(h,null_mut(),r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECH
                     b / 2 - 25,
                     l + self.unit(40),
                     b / 2 + 25,
-                    0xedece8,
+                    bgr(readable(colors.text, colors.hover)),
                     true,
                 )
             }
         }
         if self.tools.opt.popup_zoom && self.zoom > 0. {
-            bar::boxfill(d, w / 2 - 50, 12, w / 2 + 50, 48, 0x36302a, 14);
+            bar::boxfill(d, w / 2 - 50, 12, w / 2 + 50, 48, bgr(colors.button), 14);
             label(
                 &format!("{:.1}%", self.scale() * 100.),
                 w / 2 - 50,
                 12,
                 w / 2 + 50,
                 48,
-                0xcfe251,
+                bgr(readable(colors.accent, colors.button)),
                 true,
             )
         }
@@ -1857,8 +1942,7 @@ pub fn run() {
             popup(h, "Не удалось создать окно");
             return;
         }
-        DwmSetWindowAttribute(h, 20, (&1i32 as *const i32).cast(), 4);
-        DwmSetWindowAttribute(h, 35, (&0x191411u32 as *const u32).cast(), 4);
+        theme::listen(windows::Win32::Foundation::HWND(h));
         DragAcceptFiles(h, 1);
         ShowWindow(h, SW_SHOW);
         let _com = windows::Win32::System::Com::CoInitializeEx(
@@ -1888,6 +1972,7 @@ pub fn run() {
                 app.event(m, w, l)
             }
             if app.redraw && IsWindow(h) != 0 && IsIconic(h) == 0 {
+                app.check_comparison();
                 app.paint();
                 app.redraw = false
             }

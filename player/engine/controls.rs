@@ -1,5 +1,6 @@
 //! Transport strip. Geometry is shared by hit testing and the two renderers.
 use super::*;
+use crate::theme::{contrast_ink, current, mix, readable, Theme};
 mod popup;
 use std::cell::RefCell;
 use tiny_skia::{
@@ -201,8 +202,24 @@ struct Panel {
     texture: *mut SDL_Texture,
     image: Option<Pixmap>,
     key: Option<View>,
+    marks: Vec<f32>,
+    dropped: Vec<std::path::PathBuf>,
+    collecting: bool,
 }
 thread_local! {static PANEL:RefCell<Panel>=RefCell::new(Panel::default());}
+pub(crate) fn set_marks(marks: &[u64], total: f64) {
+    PANEL.with_borrow_mut(|p| {
+        p.marks.clear();
+        if total > 0. {
+            p.marks
+                .extend(marks.iter().map(|&ms| (ms as f64 / (total * 1000.)) as f32));
+        }
+        p.key = None;
+    });
+}
+pub(crate) fn take_drop() -> Vec<std::path::PathBuf> {
+    PANEL.with_borrow_mut(|p| std::mem::take(&mut p.dropped))
+}
 pub(super) unsafe fn release() {
     PANEL.with(|cell| {
         let mut panel = cell.take();
@@ -297,6 +314,39 @@ impl Panel {
         }
     }
 }
+// Keep the familiar QWERTY shortcuts on a Cyrillic layout. SDL supplies
+// the physical key separately from the current keyboard symbol.
+fn shortcut(scan: SDL_Scancode, symbol: u32) -> u32 {
+    // The Russian layout generates an ASCII period on the US slash key.
+    // That would pause for a frame step instead of jumping to the next mark.
+    if scan == SDL_SCANCODE_SLASH && symbol == '.' as u32 {
+        return '/' as u32;
+    }
+    if symbol > 127 && symbol < 0x4000_0000 {
+        match scan {
+            SDL_SCANCODE_A..=SDL_SCANCODE_Z => {
+                return u32::from(b'a') + (scan - SDL_SCANCODE_A) as u32
+            }
+            SDL_SCANCODE_LEFTBRACKET => return '[' as u32,
+            SDL_SCANCODE_RIGHTBRACKET => return ']' as u32,
+            SDL_SCANCODE_COMMA => return ',' as u32,
+            SDL_SCANCODE_PERIOD => return '.' as u32,
+            SDL_SCANCODE_SLASH => return '/' as u32,
+            _ => {}
+        }
+    }
+    symbol
+}
+#[test]
+fn cyrillic_shortcuts() {
+    assert_eq!(shortcut(SDL_SCANCODE_SLASH, '.' as u32), '/' as u32);
+    assert_eq!(shortcut(SDL_SCANCODE_PERIOD, 'ю' as u32), '.' as u32);
+    assert_eq!(shortcut(SDL_SCANCODE_COMMA, 'б' as u32), ',' as u32);
+    assert_eq!(shortcut(SDL_SCANCODE_X, 'ч' as u32), 'x' as u32);
+    assert_eq!(shortcut(SDL_SCANCODE_I, 'ш' as u32), 'i' as u32);
+    assert_eq!(shortcut(SDL_SCANCODE_X, 'z' as u32), 'z' as u32);
+    assert_eq!(shortcut(SDL_SCANCODE_F11, SDLK_F11), SDLK_F11);
+}
 pub(crate) unsafe fn event(timeout: i32, fraction: &mut f64) -> i32 {
     PANEL.with(|cell| {
         let mut p = cell.borrow_mut();
@@ -308,6 +358,33 @@ pub(crate) unsafe fn event(timeout: i32, fraction: &mut f64) -> i32 {
         let old = p.mouse.look;
         let key = match e.type_ {
             SDL_QUIT => 'q',
+            SDL_DROPBEGIN => {
+                p.dropped.clear();
+                p.collecting = true;
+                return 0;
+            }
+            SDL_DROPCOMPLETE => {
+                p.collecting = false;
+                if p.dropped.is_empty() {
+                    return 0;
+                }
+                'D'
+            }
+            SDL_DROPFILE if !e.drop.file.is_null() => {
+                let name = std::ffi::CStr::from_ptr(e.drop.file)
+                    .to_str()
+                    .ok()
+                    .map(std::path::PathBuf::from);
+                SDL_free(e.drop.file.cast());
+                if old.drag.is_some() || name.is_none() {
+                    return 0;
+                }
+                p.dropped.extend(name);
+                if p.collecting {
+                    return 0;
+                }
+                'D'
+            }
             SDL_WINDOWEVENT => match e.window.event as u32 {
                 SDL_WINDOWEVENT_EXPOSED | SDL_WINDOWEVENT_SIZE_CHANGED => 'r',
                 SDL_WINDOWEVENT_FOCUS_LOST | SDL_WINDOWEVENT_MINIMIZED => p.mouse.cancel(),
@@ -372,14 +449,42 @@ pub(crate) unsafe fn event(timeout: i32, fraction: &mut f64) -> i32 {
             }
             SDL_KEYDOWN => {
                 p.mouse.single = None;
-                match e.key.keysym.sym as u32 {
+                let symbol = shortcut(e.key.keysym.scancode, e.key.keysym.sym as u32);
+                match symbol {
                     SDLK_ESCAPE => 'q',
                     _ if old.drag.is_some() => return 0,
+                    #[cfg(windows)]
+                    v if (v == 's' as u32 || e.key.keysym.scancode == SDL_SCANCODE_S)
+                        && e.key.keysym.mod_ as u32 & KMOD_CTRL != 0
+                        && e.key.repeat == 0 =>
+                    {
+                        'S'
+                    }
+                    #[cfg(windows)]
+                    v if (v == 'o' as u32 || e.key.keysym.scancode == SDL_SCANCODE_O)
+                        && e.key.keysym.mod_ as u32 & KMOD_CTRL != 0
+                        && e.key.repeat == 0 =>
+                    {
+                        'O'
+                    }
+                    SDLK_LEFT if e.key.keysym.mod_ as u32 & KMOD_CTRL != 0 => '{',
+                    SDLK_RIGHT if e.key.keysym.mod_ as u32 & KMOD_CTRL != 0 => '}',
+                    SDLK_LEFT if e.key.keysym.mod_ as u32 & KMOD_SHIFT != 0 => '(',
+                    SDLK_RIGHT if e.key.keysym.mod_ as u32 & KMOD_SHIFT != 0 => ')',
                     SDLK_LEFT => '<',
                     SDLK_RIGHT => '>',
                     SDLK_UP => '+',
                     SDLK_DOWN => '-',
                     SDLK_RETURN => 'f',
+                    SDLK_AUDIOPLAY => ' ',
+                    SDLK_AUDIOSTOP => 'q',
+                    SDLK_AUDIOMUTE => 'm',
+                    SDLK_PAGEUP | SDLK_AUDIOPREV => 'P',
+                    SDLK_PAGEDOWN | SDLK_AUDIONEXT => 'N',
+                    SDLK_HOME => '0',
+                    SDLK_END => 'E',
+                    // Repeats make sense for volume and seeking, not toggles.
+                    _ if e.key.repeat != 0 => return 0,
                     // The sliders use internal event codes, not keyboard shortcuts.
                     v if v == 's' as u32 || v == 'v' as u32 => return 0,
                     v => return v as i32,
@@ -399,15 +504,20 @@ pub(crate) unsafe fn event(timeout: i32, fraction: &mut f64) -> i32 {
     })
 }
 type Rgb = [u8; 3];
-const MINT: Rgb = [88, 231, 208];
-const WHITE: Rgb = [244, 248, 255];
-const MUTED: Rgb = [177, 189, 207];
-const INK: Rgb = [13, 27, 35];
 struct Canvas<'a> {
     img: &'a mut Pixmap,
     tr: Transform,
+    theme: Theme,
 }
 impl Canvas<'_> {
+    fn icon_color(&self, hot: bool) -> Rgb {
+        let fg = if hot {
+            self.theme.hover
+        } else {
+            self.theme.text
+        };
+        readable(fg, self.theme.panel)
+    }
     fn path(&mut self, p: Option<Path>, rgb: Rgb, weight: f32) {
         let Some(path) = p else {
             return;
@@ -431,6 +541,26 @@ impl Canvas<'_> {
     fn dot(&mut self, x: f32, y: f32, r: f32, rgb: Rgb) {
         self.path(PathBuilder::from_circle(x, y, r), rgb, 0.);
     }
+    fn button(&mut self, x: f32, hot: bool) -> Rgb {
+        let bg = if hot {
+            self.theme.hover
+        } else {
+            self.theme.button
+        };
+        let mut p = PathBuilder::new();
+        p.move_to(x - 7., 15.);
+        p.line_to(x + 7., 15.);
+        p.quad_to(x + 17., 15., x + 17., 25.);
+        p.line_to(x + 17., 39.);
+        p.quad_to(x + 17., 49., x + 7., 49.);
+        p.line_to(x - 7., 49.);
+        p.quad_to(x - 17., 49., x - 17., 39.);
+        p.line_to(x - 17., 25.);
+        p.quad_to(x - 17., 15., x - 7., 15.);
+        p.close();
+        self.path(p.finish(), bg, 0.);
+        readable(self.theme.text, bg)
+    }
     fn line(&mut self, a: f32, b: f32, c: f32, d: f32, rgb: Rgb, weight: f32) {
         let mut p = PathBuilder::new();
         p.move_to(a, b);
@@ -440,26 +570,32 @@ impl Canvas<'_> {
     fn rail(&mut self, a: f32, b: f32, t: f32, hot: bool, small: bool, hover: Option<f32>) {
         let x = a + (b - a) * t;
         let thickness = if hot { 6. } else { 4. };
-        self.line(a, 32., b, 32., [61, 73, 94], thickness);
+        self.line(a, 32., b, 32., self.theme.rail, thickness);
         if let Some(v) = hover {
-            self.line(a, 32., a + (b - a) * v, 32., [116, 137, 161], thickness);
+            self.line(
+                a,
+                32.,
+                a + (b - a) * v,
+                32.,
+                mix(self.theme.rail, self.theme.hover, 55),
+                thickness,
+            );
         }
-        let fill = if small && !hot { [199, 211, 226] } else { MINT };
         if x > a {
-            self.line(a, 32., x, 32., fill, thickness);
+            self.line(a, 32., x, 32., self.theme.progress, thickness);
         }
         let r = if small { 4.5 } else { 6. };
         let r = if hot { r + 1.75 } else { r };
-        self.dot(x, 32., r + 1., [25, 36, 50]);
-        self.dot(x, 32., r, WHITE);
+        self.dot(x, 32., r + 1., self.theme.button);
+        self.dot(x, 32., r, self.icon_color(hot));
     }
     fn play(&mut self, paused: bool, hot: bool) {
-        self.dot(
-            35.,
-            32.,
-            if hot { 20. } else { 18. },
-            if hot { [138, 250, 230] } else { MINT },
-        );
+        let (fill, ink) = if hot {
+            (self.theme.hover, contrast_ink(self.theme.hover))
+        } else {
+            (self.theme.accent, self.theme.on_accent())
+        };
+        self.dot(35., 32., if hot { 20. } else { 18. }, fill);
         if paused {
             let mut p = PathBuilder::new();
             p.move_to(30., 25.8);
@@ -469,15 +605,15 @@ impl Canvas<'_> {
             p.line_to(32., 39.35);
             p.quad_to(30., 40.4, 30., 38.2);
             p.close();
-            self.path(p.finish(), INK, 0.);
+            self.path(p.finish(), ink, 0.);
         } else {
             for x in [31.6, 38.4] {
-                self.line(x, 26.5, x, 37.5, INK, 3.9);
+                self.line(x, 26.5, x, 37.5, ink, 3.9);
             }
         }
     }
     fn speaker(&mut self, x: f32, vol: i32, hot: bool) {
-        let color = if hot { MINT } else { WHITE };
+        let color = self.button(x, hot);
         let mut p = PathBuilder::new();
         p.move_to(x - 10., 29.);
         p.line_to(x - 6.5, 29.);
@@ -503,13 +639,13 @@ impl Canvas<'_> {
     }
     fn tracks(&mut self, width: f32, hot: Zone) {
         let x = width - 111.;
-        let color = if hot == Zone::Audio { MINT } else { WHITE };
+        let color = self.button(x, hot == Zone::Audio);
         for (i, h) in [3., 6., 9., 5., 2.5].into_iter().enumerate() {
             let x = x + (i as f32 - 2.) * 4.;
             self.line(x, 32. - h, x, 32. + h, color, 2.1);
         }
         let x = width - 70.;
-        let color = if hot == Zone::Captions { MINT } else { WHITE };
+        let color = self.button(x, hot == Zone::Captions);
         let mut p = PathBuilder::new();
         p.move_to(x - 7., 24.5);
         p.line_to(x + 7., 24.5);
@@ -541,7 +677,8 @@ impl Canvas<'_> {
                 p.line_to(x + dx * a, 32. + dy * b);
             }
         }
-        self.path(p.finish(), if hot { MINT } else { WHITE }, 2.);
+        let color = self.button(x, hot);
+        self.path(p.finish(), color, 2.);
     }
     // Tabular numerals are paths so Linux and Windows need no installed UI fonts.
     fn clock(&mut self, center: f32, sec: u32, wide: bool, color: Rgb) {
@@ -633,6 +770,7 @@ impl Canvas<'_> {
 }
 #[derive(PartialEq)]
 struct View {
+    theme: Theme,
     w: i32,
     h: i32,
     logical_w: i32,
@@ -648,10 +786,12 @@ struct View {
 }
 impl View {
     fn paint(&self, img: &mut Pixmap, l: Layout) {
-        img.fill(Color::from_rgba8(20, 26, 37, 255));
+        let theme = self.theme;
+        let [r, g, b] = theme.panel;
+        img.fill(Color::from_rgba8(r, g, b, 255));
         let tr = Transform::from_scale(self.w as f32 / l.width, self.h as f32 / HEIGHT);
-        let mut c = Canvas { img, tr };
-        c.line(0., 0., l.width, 0., [51, 61, 77], 1.6);
+        let mut c = Canvas { img, tr, theme };
+        c.line(0., 0., l.width, 0., mix(theme.panel, theme.rail, 75), 1.6);
         c.play(self.paused, self.hot == Zone::Play);
         c.speaker(l.speaker, self.volume, self.hot == Zone::Mute);
         c.tracks(l.width, self.hot);
@@ -672,9 +812,14 @@ impl View {
                 101.,
                 self.elapsed,
                 wide,
-                if self.hot == Zone::Seek { MINT } else { WHITE },
+                c.icon_color(self.hot == Zone::Seek),
             );
-            c.clock(l.right + 50., self.total, wide, MUTED);
+            c.clock(
+                l.right + 50.,
+                self.total,
+                wide,
+                readable(theme.muted(), theme.panel),
+            );
         }
         let units = (4 * self.w) as f32;
         c.rail(
@@ -693,6 +838,8 @@ pub(super) unsafe fn draw(pos: f64, total: f64, paused: i32, volume: i32, w: i32
     if lw < 1 || lh < 1 || w < 1 || h < 1 {
         return;
     }
+    #[cfg(test)]
+    let _ = TEST_SIZE.set((lw, lh));
     let l = Layout::new(lw, lh);
     let height = ((l.height as f64 * h as f64 / lh as f64).round() as i32).clamp(1, h);
     PANEL.with(|cell| {
@@ -708,7 +855,9 @@ pub(super) unsafe fn draw(pos: f64, total: f64, paused: i32, volume: i32, w: i32
             0.
         };
         let quant = |v: f64| (4. * w as f64 * v).round() as i32;
+        let theme = current();
         let view = View {
+            theme,
             w,
             h: height,
             logical_w: lw,
@@ -742,6 +891,14 @@ pub(super) unsafe fn draw(pos: f64, total: f64, paused: i32, volume: i32, w: i32
         let changed = p.key.as_ref() != Some(&view);
         if changed {
             view.paint(img, l);
+            if !p.marks.is_empty() {
+                let tr = Transform::from_scale(view.w as f32 / l.width, view.h as f32 / HEIGHT);
+                let mut c = Canvas { img, tr, theme };
+                for &x in &p.marks {
+                    let x = l.left + (l.right - l.left) * x.clamp(0., 1.);
+                    c.line(x, 19., x, 24., theme.text, 2.6);
+                }
+            }
             p.key = Some(view);
         }
         if hot == Zone::Seek && total > 0. {
@@ -752,9 +909,10 @@ pub(super) unsafe fn draw(pos: f64, total: f64, paused: i32, volume: i32, w: i32
                 look.fraction,
                 look.fraction * total,
                 total >= 3600.,
+                theme,
             );
         }
-        if ten_active() {
+        if vulkan_screen_active() {
             SCREEN.with(|s| s.borrow_mut().as_mut().unwrap().panel(img.data(), height));
         } else {
             if p.texture.is_null() {
@@ -792,8 +950,22 @@ pub(super) unsafe fn draw(pos: f64, total: f64, paused: i32, volume: i32, w: i32
 }
 
 #[cfg(test)]
+static TEST_SIZE: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    fn first_layout() -> (Layout, i32) {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(&(w, h)) = TEST_SIZE.get() {
+                return (Layout::new(w, h), h);
+            }
+            assert!(start.elapsed().as_secs() < 10, "no first draw");
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+
     fn click(p: &mut Pointer, x: i32, y: i32, t: u32) -> char {
         p.mouse(SDL_MOUSEBUTTONDOWN, x, y, t, 960, 540);
         p.mouse(SDL_MOUSEBUTTONUP, x, y, t + 25, 960, 540)
@@ -866,6 +1038,59 @@ mod tests {
         }
     }
     #[test]
+    fn recolors_both_rails_and_buttons_on_a_paused_frame() {
+        let l = Layout::new(960, 540);
+        let view = View {
+            theme: Theme::default(),
+            w: 960,
+            h: l.height,
+            logical_w: 960,
+            logical_h: 540,
+            paused: true,
+            full: false,
+            volume: 50,
+            hot: Zone::Video,
+            elapsed: 50,
+            total: 100,
+            progress: 1920,
+            hover: None,
+        };
+        let mut theme = view.theme;
+        theme.panel = [245, 245, 249];
+        theme.text = [25, 24, 34];
+        theme.accent = [118, 47, 135];
+        theme.progress = [112, 56, 173];
+        theme.button = [227, 227, 244];
+        theme.hover = [38, 44, 147];
+        theme.rail = [170, 182, 203];
+        let custom = View { theme, ..view };
+        assert!(view != custom);
+        for sample in [view, custom] {
+            let theme = sample.theme;
+            let mut img = Pixmap::new(960, l.height as u32).unwrap();
+            sample.paint(&mut img, l);
+            let pixel = |x: usize| {
+                let i = (32 * 960 + x) * 4;
+                &img.data()[i..i + 3]
+            };
+            assert_eq!(pixel(8), theme.panel);
+            assert_eq!(pixel(23), theme.accent);
+            assert_eq!(pixel(35), theme.on_accent());
+            assert_eq!(pixel(250), theme.progress);
+            assert_eq!(pixel(500), theme.rail);
+            assert_eq!(pixel(750), theme.progress);
+            assert_eq!(pixel(805), theme.rail);
+            assert_eq!(pixel(835), theme.button);
+            let hovered = View {
+                hot: Zone::Play,
+                ..sample
+            };
+            hovered.paint(&mut img, l);
+            let i = (32 * 960 + 23) * 4;
+            assert_eq!(&img.data()[i..i + 3], theme.hover);
+        }
+    }
+    #[test]
     #[ignore = "render the same vector strip as the player to a local BMP"]
     fn panel_samples() {
         for (w, paused, hot, total, vol) in [
@@ -879,6 +1104,7 @@ mod tests {
             let mut img = Pixmap::new(w as u32, h as u32).unwrap();
             let elapsed = if total > 3600 { 3723 } else { 125 };
             let view = View {
+                theme: Theme::default(),
                 w,
                 h,
                 logical_w: w,
@@ -920,7 +1146,14 @@ mod tests {
     #[ignore = "run separately in a hidden SDL window"]
     fn mouse_clicks_in_sdl() {
         unsafe {
-            assert_eq!(init_player(c"click test".as_ptr(), 1), 1);
+            let center = SDL_WINDOWPOS_CENTERED_MASK as i32;
+            let window = Opening::Existing(SDL_Rect {
+                x: center,
+                y: center,
+                w: 960,
+                h: 540,
+            });
+            assert_eq!(init_window(c"click test".as_ptr(), window, false), 1);
             SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
             let click = |x: i32, y: i32| {
                 for kind in [SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP] {
@@ -980,17 +1213,24 @@ mod tests {
                 }
                 assert_eq!(SDL_PushEvent(&mut e), 1);
             };
-            send(1100, SDL_MOUSEBUTTONDOWN, 220, 508);
-            send(130, SDL_MOUSEMOTION, 535, 420);
-            send(180, SDL_MOUSEBUTTONUP, 310, 430);
-            send(280, SDL_MOUSEBUTTONDOWN, 35, 508);
-            send(20, SDL_MOUSEBUTTONUP, 35, 508);
-            send(120, SDL_MOUSEBUTTONDOWN, 335, 508);
-            send(125, SDL_MOUSEMOTION, 425, 486);
-            send(160, SDL_MOUSEBUTTONUP, 455, 420);
-            send(180, SDL_MOUSEBUTTONDOWN, 768, 508);
-            send(40, SDL_MOUSEMOTION, 793, 400);
-            send(60, SDL_MOUSEBUTTONUP, 777, 420);
+            std::thread::sleep(Duration::from_millis(1100));
+            let (l, h) = first_layout();
+            let x = |u: f32| (u * l.scale).round() as i32;
+            let seek = |t: f32| x(l.left + (l.right - l.left) * t);
+            let y = h - l.height / 2;
+            let above = h - l.height - 20;
+            send(0, SDL_MOUSEBUTTONDOWN, seek(0.15), y);
+            send(130, SDL_MOUSEMOTION, seek(0.86), above);
+            send(180, SDL_MOUSEBUTTONUP, seek(0.36), above);
+            send(280, SDL_MOUSEBUTTONDOWN, x(35.), y);
+            send(20, SDL_MOUSEBUTTONUP, x(35.), y);
+            send(120, SDL_MOUSEBUTTONDOWN, seek(0.41), y);
+            send(125, SDL_MOUSEMOTION, seek(0.61), above);
+            send(160, SDL_MOUSEBUTTONUP, seek(0.68), above);
+            let level = (l.speaker + 28. + l.width - 146.) * 0.5;
+            send(180, SDL_MOUSEBUTTONDOWN, x(level - 9.), y);
+            send(40, SDL_MOUSEMOTION, x(level + 16.), above);
+            send(60, SDL_MOUSEBUTTONUP, x(level), above);
             send(250, SDL_QUIT, 0, 0);
         });
         let result = unsafe { crate::play(&path) };
@@ -1016,10 +1256,7 @@ mod tests {
         let file = std::path::PathBuf::from(std::env::var_os("WV_INPUT").unwrap());
         let film = std::env::var_os("WV_FILM").is_some();
         let worker = std::thread::spawn(move || unsafe {
-            let start = std::time::Instant::now();
-            while SDL_WasInit(SDL_INIT_VIDEO) == 0 && start.elapsed().as_secs() < 10 {
-                std::thread::sleep(std::time::Duration::from_millis(15));
-            }
+            let (l, h) = first_layout();
             let send = |ms, key: Option<u8>| {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
                 let mut e: SDL_Event = zeroed();
@@ -1032,8 +1269,8 @@ mod tests {
                     }
                 } else {
                     e.motion.type_ = SDL_MOUSEMOTION;
-                    e.motion.x = 324;
-                    e.motion.y = 508;
+                    e.motion.x = ((l.left + l.right) * 0.5 * l.scale).round() as i32;
+                    e.motion.y = h - l.height / 2;
                 }
                 assert_eq!(SDL_PushEvent(&mut e), 1);
             };

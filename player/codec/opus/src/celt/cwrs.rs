@@ -148,26 +148,47 @@ fn u(n: usize, k: usize) -> u32 {
 fn unpack(y: &mut [i32], mut k: usize, mut idx: u32) -> u32 {
     let n = y.len();
     let mut energy = 0u32;
-    for (i, out) in y.iter_mut().enumerate() {
+    let (body, tail) = y.split_at_mut(n - 2);
+    for (i, out) in body.iter_mut().enumerate() {
         if k == 0 {
-            break;
+            return energy;
         }
         let d = n - i;
-        let boundary = u(d, k + 1);
-        let neg = idx >= boundary;
-        if neg {
-            idx = idx.wrapping_sub(boundary)
-        }
         let start = k;
-        while u(d, k) > idx {
-            k -= 1
+        let neg;
+        if d <= SMALL {
+            // For the most common, short subbands keep a single row hot.
+            let row = &U[d];
+            let boundary = row[k + 1];
+            neg = idx >= boundary;
+            idx -= if neg { boundary } else { 0 };
+            while row[k] > idx {
+                k -= 1;
+            }
+            idx -= row[k];
+        } else {
+            let boundary = u(d, k + 1);
+            neg = idx >= boundary;
+            idx -= if neg { boundary } else { 0 };
+            while u(d, k) > idx {
+                k -= 1
+            }
+            idx -= u(d, k);
         }
-        idx -= u(d, k);
         let val = (start - k) as i32;
         *out = if neg { -val } else { val };
         energy += (val * val) as u32;
     }
-    energy
+    // U(2,k) = 2*k-1 (k>0). Successive nonzero magnitudes occupy
+    // two indices, with the last sign determined by the low bit.
+    let split = 2 * k as u32 + 1;
+    let neg = idx >= split;
+    idx -= if neg { split } else { 0 };
+    let last = ((idx + 1) >> 1).min(k as u32) as i32;
+    let first = k as i32 - last;
+    tail[0] = if neg { -first } else { first };
+    tail[1] = if idx & 1 == 0 { -last } else { last };
+    energy + (first * first + last * last) as u32
 }
 
 #[inline]
@@ -182,6 +203,20 @@ pub(crate) fn read_into(dec: &mut EcDec<'_>, y: &mut [i32], k: usize) -> (u32, u
     let index = dec.dec_uint(nc.max(2));
     let energy = unpack(y, k, index);
     (energy, nc, index)
+}
+
+#[test]
+fn last_pair_matches_every_codeword() {
+    for k in 1..=128 {
+        let (row, nc) = ncwrs_urow(2, k);
+        for idx in 0..nc {
+            let mut pair = [0; 2];
+            let energy = unpack(&mut pair, k, idx);
+            let (expected, reference) = cwrsi(2, k, idx, &mut row.clone());
+            assert_eq!(pair.as_slice(), reference.as_slice());
+            assert_eq!(energy, expected);
+        }
+    }
 }
 
 #[test]

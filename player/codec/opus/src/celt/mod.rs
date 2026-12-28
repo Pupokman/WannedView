@@ -634,18 +634,13 @@ impl CeltDecoder {
     ///
     /// Params: `x` is floating PCM sample.
     /// Returns: saturated i16 PCM.
+    #[inline(always)]
     fn float_to_i16(x: f32) -> i16 {
-        let a = x.abs().min(32768.);
-        if x.is_nan() {
-            return 0;
-        }
-        let whole = a as i32;
-        let value = whole + i32::from(a - whole as f32 >= 0.5);
-        if x < 0. {
-            (-value) as i16
-        } else {
-            value.min(32767) as i16
-        }
+        // Half-away-from-zero, followed by Rust's saturating conversion.
+        // The predecessor of 0.5 avoids rounding the float just below
+        // 0.5 up to 1. At 0.5 the sum is a tie and rounds to exactly 1.
+        const BIAS: f32 = f32::from_bits(0x3eff_ffff);
+        (x + BIAS.copysign(x)) as i16
     }
 
     /// Return frame output start offset inside `decode_mem`.
@@ -1088,22 +1083,6 @@ impl CeltDecoder {
                 is_transient,
                 lm,
                 postfilter_pitch,
-                anti_collapse_rsv
-            );
-        }
-        if debug_packet || intra_ener {
-            let data = format!(
-                "{{\"packet_idx\":{},\"config\":{},\"end\":{},\"lm\":{},\"is_transient\":{},\"intra_ener\":{},\"postfilter_active\":{},\"postfilter_pitch\":{},\"postfilter_qg\":{},\"postfilter_tapset\":{},\"anti_collapse_rsv\":{}}}",
-                packet_idx,
-                config,
-                end,
-                lm,
-                is_transient,
-                intra_ener,
-                postfilter_pitch > 0,
-                postfilter_pitch,
-                postfilter_qg,
-                postfilter_tapset,
                 anti_collapse_rsv
             );
         }
@@ -2413,6 +2392,16 @@ fn tf_decode(
 #[cfg(test)]
 #[test]
 fn pcm_rounding_matches_float_round() {
+    // The conversion is monotone on each side of zero. Check the adjacent
+    // representable floats on both sides of every PCM transition.
+    for i in 0..=32_768 {
+        let half = (i as f32 + 0.5).to_bits();
+        for bits in half - 1..=half + 1 {
+            for v in [f32::from_bits(bits), -f32::from_bits(bits)] {
+                assert_eq!(CeltDecoder::float_to_i16(v), v.round() as i16);
+            }
+        }
+    }
     for i in -32770..=32770 {
         for f in [0., 0.125, 0.49999997, 0.5, 0.50000006, 0.875] {
             let v = i as f32 + f;

@@ -13,7 +13,7 @@ for line in (packages/'SHA256SUMS').read_text().splitlines():
     if hashlib.sha256((packages/name).read_bytes()).hexdigest() != digest:
         sys.exit('Archive failed checksum: '+name)
 for lock in [root/'Cargo.lock', root/'player/Cargo.lock']:
-    for p in tomllib.loads(lock.read_text())['package']:
+    for p in tomllib.loads(lock.read_text(encoding='utf-8-sig'))['package']:
         if 'checksum' not in p:
             continue
         name = p['name'] + '-' + p['version']

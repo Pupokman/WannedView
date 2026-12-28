@@ -7,7 +7,8 @@ layout(set=0,binding=2,std430) writeonly buffer Target {uint dst[];};
 layout(push_constant) uniform Geometry{
  ivec2 inputSize; ivec2 outputSize;
  ivec2 origin; ivec2 picture;
- int full; int matrix; int bgr; int uiStart; int uiEnd;
+ int full; int matrix; int packing; int uiStart; int uiEnd;
+ int nv12;
 } p;
 
 // P010 is little-endian with a six-bit pad below each 10-bit sample.
@@ -19,17 +20,40 @@ vec2 chroma(ivec2 pos){
  uint pair=src[(p.inputSize.x*(p.inputSize.y+pos.y)>>1)+pos.x];
  return vec2((pair>>6)&1023u,pair>>22);
 }
+// NV12 packs four bytes per word. Only the end of the buffer is padded,
+// so the first chroma byte follows the luma plane at its exact byte offset.
+float luma8(ivec2 pos) {
+ int off=pos.y*p.inputSize.x+pos.x;
+ return float((src[off>>2]>>uint(8*(off&3)))&255u);
+}
+vec2 chroma8(ivec2 pos) {
+ int off=p.inputSize.x*p.inputSize.y+2*(pos.y*(p.inputSize.x/2)+pos.x);
+ uint pair=src[off>>2]>>uint(8*(off&3));
+ if((off&3)==3)pair|=src[(off>>2)+1]<<8;
+ return vec2(pair&255u,(pair>>8)&255u);
+}
 vec3 rgb(vec2 uv) {
  vec2 a=clamp(uv*vec2(p.inputSize)-0.5,vec2(0),vec2(p.inputSize-1));
  ivec2 i=ivec2(a), j=min(i+1,p.inputSize-1);
  vec2 t=fract(a);
- float y=mix(mix(luma(i),luma(ivec2(j.x,i.y)),t.x),mix(luma(ivec2(i.x,j.y)),luma(j),t.x),t.y);
  ivec2 c=p.inputSize/2;
- a=clamp(uv*vec2(c)-0.5,vec2(0),vec2(c-1));
- i=ivec2(a);j=min(i+1,c-1);t=fract(a);
- vec2 cbcr=mix(mix(chroma(i),chroma(ivec2(j.x,i.y)),t.x),mix(chroma(ivec2(i.x,j.y)),chroma(j),t.x),t.y);
- y=p.full!=0 ? y/1023.0 : (y-64.0)/876.0;
- cbcr=(cbcr-512.0)/(p.full!=0?1023.0:896.0);
+ float y;
+ vec2 cbcr;
+ if(p.nv12==0){
+  y=mix(mix(luma(i),luma(ivec2(j.x,i.y)),t.x),mix(luma(ivec2(i.x,j.y)),luma(j),t.x),t.y);
+  a=clamp(uv*vec2(c)-0.5,vec2(0),vec2(c-1));
+  i=ivec2(a);j=min(i+1,c-1);t=fract(a);
+  cbcr=mix(mix(chroma(i),chroma(ivec2(j.x,i.y)),t.x),mix(chroma(ivec2(i.x,j.y)),chroma(j),t.x),t.y);
+  y=p.full!=0 ? y/1023.0 : (y-64.0)/876.0;
+  cbcr=(cbcr-512.0)/(p.full!=0?1023.0:896.0);
+ }else{
+  y=mix(mix(luma8(i),luma8(ivec2(j.x,i.y)),t.x),mix(luma8(ivec2(i.x,j.y)),luma8(j),t.x),t.y);
+  a=clamp(uv*vec2(c)-0.5,vec2(0),vec2(c-1));
+  i=ivec2(a);j=min(i+1,c-1);t=fract(a);
+  cbcr=mix(mix(chroma8(i),chroma8(ivec2(j.x,i.y)),t.x),mix(chroma8(ivec2(i.x,j.y)),chroma8(j),t.x),t.y);
+  y=p.full!=0 ? y/255.0 : (y-16.0)/219.0;
+  cbcr=(cbcr-128.0)/(p.full!=0?255.0:224.0);
+ }
  vec2 coeff=p.matrix==9 ? vec2(0.2627,0.0593) :
  (p.matrix==5||p.matrix==6||(p.matrix==2&&p.inputSize.y<=576)) ? vec2(0.299,0.114) : vec2(0.2126,0.0722);
  vec2 rb=y+2.0*(1.0-coeff)*cbcr.yx;
@@ -47,7 +71,12 @@ void main(){
   vec4 o=unpackUnorm4x8(ui[index]);
   color=o.rgb+color*(1.0-o.a);
  }
- uvec3 code=uvec3(round(clamp(color,0.0,1.0)*1023.0));
- if(p.bgr!=0)code=code.bgr;
- dst[index]=code.r|(code.g<<10)|(code.b<<20)|0xc0000000u;
+ // Bit 0 selects blue first. Bit 1 selects 8-bit UNORM components.
+ if((p.packing&1)!=0)color=color.bgr;
+ if((p.packing&2)!=0){
+  dst[index]=packUnorm4x8(vec4(color,1.0));
+ }else{
+  uvec3 code=uvec3(round(clamp(color,0.0,1.0)*1023.0));
+  dst[index]=code.r|(code.g<<10)|(code.b<<20)|0xc0000000u;
+ }
 }

@@ -11,7 +11,7 @@ unsafe extern "system" fn prompt(h: HWND, m: u32, w: usize, l: isize) -> isize {
         let v = &*(l as *const Input);
         SetWindowTextW(h, wide(&v.caption).as_ptr());
         SetDlgItemTextW(h, 101, wide(&v.value).as_ptr());
-        SetDlgItemTextW(h, 2, wide("Отмена").as_ptr());
+        SetDlgItemTextW(h, 2, wide(if theme::english() { "Cancel" } else { "Отмена" }).as_ptr());
         return 1;
     }
     if m == WM_COMMAND {
@@ -35,7 +35,7 @@ unsafe extern "system" fn prompt(h: HWND, m: u32, w: usize, l: isize) -> isize {
     }
     0
 }
-unsafe fn ask(h: HWND, title: &str, value: &str) -> Option<String> {
+pub(super) unsafe fn ask(h: HWND, title: &str, value: &str) -> Option<String> {
     let mut q = Input {
         caption: title.into(),
         value: value.into(),
@@ -50,20 +50,7 @@ unsafe fn ask(h: HWND, title: &str, value: &str) -> Option<String> {
         .then_some(q.value)
 }
 fn profile(k: &str) -> PathBuf {
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("WVStandalone7");
-    let p = match std::fs::read_to_string(local.join("location"))
-        .unwrap_or_default()
-        .as_str()
-    {
-        "portable" => std::env::current_exe()
-            .unwrap_or_default()
-            .with_file_name("Profile"),
-        "roaming" => {
-            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("WVStandalone7")
-        }
-        _ => local,
-    };
+    let p = theme::profile();
     let _ = std::fs::create_dir_all(&p);
     p.join(k)
 }
@@ -361,6 +348,7 @@ impl App {
                 )
                 .is_ok()
                 {
+                    theme::preview(theme::load());
                     let prefs = prefs();
                     t.restore();
                     t.lang = prefs.lang;
@@ -383,9 +371,10 @@ impl App {
                 ) == IDYES
                 {
                     t.lang = "ru".into();
-                    for name in ["keys", "remember", "settings", "lang"] {
+                    for name in ["keys", "remember", "settings", "lang", "theme.ini", "resume-v9", "player-v9.ini"] {
                         let _ = std::fs::remove_file(profile(name));
                     }
+                    theme::preview(theme::load());
                     t.restore();
                     t.history = false;
                     t.keys.clear();
@@ -409,6 +398,7 @@ impl App {
             149 => {
                 t.recent.clear();
                 clear_thumbs();
+                let _ = std::fs::remove_file(profile("resume-v9"));
                 let _ = std::fs::remove_file(profile("history"));
                 self.msg = "История очищена".into()
             }
@@ -811,7 +801,8 @@ impl App {
                 if !t.history {
                     t.recent.clear();
                     clear_thumbs();
-                    let _ = std::fs::remove_file(profile("history"));
+                    let _ = std::fs::remove_file(profile("resume-v9"));
+                let _ = std::fs::remove_file(profile("history"));
                 }
             }
             47 => {
@@ -1357,7 +1348,7 @@ unsafe extern "system" fn preview_proc(h: HWND, m: u32, w: usize, l: isize) -> i
             ScreenToClient(h, &mut pt);
             let width = r.right;
             let height = pt.y - 8;
-            bar::boxfill(d, 0, 0, width, height, 0x211c19, 0);
+            bar::boxfill(d, 0, 0, width, height, bgr(theme::current().panel), 0);
             let k = ((width - 30) as f64 / p.w as f64).min((height - 30) as f64 / p.h as f64);
             let (a, b) = ((p.w as f64 * k) as i32, (p.h as f64 * k) as i32);
             bar::boxfill(
@@ -1401,7 +1392,7 @@ fn keyfile() -> std::collections::HashMap<usize, usize> {
         .filter_map(|l| {
             let (a, b) = l.split_once(' ')?;
             let id = b.parse().ok()?;
-            if !(1..=248).contains(&id) {
+            if !(1..=251).contains(&id) {
                 return None;
             }
             Some((a.parse().ok()?, id))

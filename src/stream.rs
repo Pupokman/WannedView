@@ -71,9 +71,11 @@ fn rows(i: &Item, thumb: bool) -> Res<Pic> {
 fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) -> Res<Pic> {
     if i.path.metadata()?.len() <= 16 << 20 {
         let packed = i.data()?;
-        if cancel(){return Err("cancelled".into())}
-        if let Some(mut r) = scan_png::Rows::new(&packed) {
-            return picture(r.w, r.h, r.channels, &mut r, thumb, target, cancel);
+        if cancel() {
+            return Err("cancelled".into());
+        }
+        if let Some(r) = scan_png::Rows::new(&packed) {
+            return r.picture(thumb, target, cancel);
         }
     }
     let mut d = png::Decoder::new(BufReader::new(fs::File::open(&i.path)?));
@@ -98,6 +100,57 @@ fn scan(i: &Item, thumb: bool, target: (u32, u32), cancel: &dyn Fn() -> bool) ->
 pub(super) trait Scanlines {
     fn row(&mut self) -> Res<&[u8]>;
     fn end(&mut self) -> Res<()>;
+}
+
+// Overlap I/O or inflation with pixel conversion on large images. The two
+// buffers trade places, so memory use and cancellation latency stay bounded.
+pub(super) struct Strips {
+    current: Vec<u8>,
+    ready: std::sync::mpsc::Receiver<Vec<u8>>,
+    spare: std::sync::mpsc::SyncSender<Vec<u8>>,
+}
+impl Strips {
+    pub fn next(&mut self) -> Res<&[u8]> {
+        let block = self.ready.recv().map_err(|_| "short image")?;
+        let old = std::mem::replace(&mut self.current, block);
+        let _ = self.spare.send(old);
+        Ok(&self.current)
+    }
+    pub fn current(&self) -> &[u8] {
+        &self.current
+    }
+}
+pub(super) fn pipeline<T>(
+    bytes: usize,
+    mut block: Vec<u8>,
+    mut fill: impl FnMut(&mut Vec<u8>) -> Res<()> + Send,
+    consume: impl FnOnce(Strips) -> Res<T>,
+) -> Res<T> {
+    use std::sync::mpsc::sync_channel;
+    let size = block.len();
+    let (send, ready) = sync_channel(1);
+    let (spare, receive) = sync_channel(1);
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().spawn_scoped(scope, move || -> Res<()> {
+            for start in (0..bytes).step_by(size) {
+                block.truncate(bytes - start);
+                fill(&mut block)?;
+                if send.send(block).is_err() || start + size >= bytes {
+                    break;
+                }
+                let Ok(next) = receive.recv() else { break };
+                block = next;
+            }
+            Ok(())
+        })?;
+        let result = consume(Strips {
+            current: vec![0; size],
+            ready,
+            spare,
+        });
+        worker.join().map_err(|_| "image worker")??;
+        result
+    })
 }
 impl<R: std::io::BufRead + std::io::Seek> Scanlines for png::Reader<R> {
     fn row(&mut self) -> Res<&[u8]> {
@@ -317,7 +370,10 @@ pub fn display(i: &Item, target: (u32, u32), cancel: impl Fn() -> bool) -> Res<P
             if let Ok(p) = scan(i, false, target, &cancel) {
                 return Ok(p);
             }
-        } else if matches!(e.as_str(), "jpg" | "jpeg" | "jfif") {
+        } else if matches!(e.as_str(), "jpg" | "jpeg" | "jfif" | "jpe") {
+            if let Ok(pic) = direct_jpeg::fit(i, target) {
+                return Ok(pic);
+            }
             if let Ok((w, h)) = image::image_dimensions(&i.path) {
                 check(w, h)?;
                 let k = if target.0 == 0 || target.1 == 0 {
@@ -335,7 +391,7 @@ pub fn display(i: &Item, target: (u32, u32), cancel: impl Fn() -> bool) -> Res<P
                     };
                     let x = w.div_ceil(k) as u16;
                     let y = h.div_ceil(k) as u16;
-                    direct_jpeg::file(i, Some((x, y))).or_else(|_| scaled(i, x, y))
+                    scaled(i, x, y)
                 } else {
                     return load_frame(i, false);
                 };

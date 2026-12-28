@@ -7,3 +7,5 @@ The player can open a Vulkan decode queue without requiring encode support. prof
 The CPU and hardware paths share MP4 indexing. A failed Vulkan submission or an incompatible output returns to the CPU decoder at a sync sample. See player/native/vulkan.rs and player/native.rs for integration.
 
 Version 8 can keep indexed AVC pre-roll on the GPU. The tracker retains decoder inputs and checks query results even when a picture does not need readback. AV1, VP9 and HEVC use the separate packet parsers in player/native/vkweb.
+
+Version 9 exposes the AVC slice parser to the player and assembles AVC pictures, slice offsets and reference information for the shared Vulkan Video presentation path. The host-output path remains available.

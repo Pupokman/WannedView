@@ -1,7 +1,11 @@
 //! Noninterlaced RGB8/RGBA8 PNG. IDAT payloads borrow the input, zlib
 //! inflates into a reusable strip. Filters need only one reconstructed row.
 //! Leave animation, palettes, transparency keys and EXIF to the full reader.
-use super::{check, Res};
+use super::{
+    check,
+    stream::{self, Scanlines},
+    Pic, Res,
+};
 use flate2::{Decompress, FlushDecompress, Status};
 pub(super) struct Rows<'a> {
     input: std::vec::IntoIter<&'a [u8]>,
@@ -21,6 +25,49 @@ fn word(b: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?))
 }
 impl<'a> Rows<'a> {
+    pub fn picture(
+        mut self,
+        thumb: bool,
+        target: (u32, u32),
+        cancel: &dyn Fn() -> bool,
+    ) -> Res<Pic> {
+        let (w, h, channels) = (self.w, self.h, self.channels);
+        if self.remaining < 4 << 20 {
+            return stream::picture(w, h, channels, &mut self, thumb, target, cancel);
+        }
+        let mut last = std::mem::take(&mut self.last);
+        let size = self.strip.len();
+        let pic = stream::pipeline(
+            self.remaining,
+            std::mem::take(&mut self.strip),
+            |block| {
+                std::mem::swap(&mut self.strip, block);
+                let n = self.strip.len();
+                self.fill(n)?;
+                if self.valid != n {
+                    return Err("PNG short image".into());
+                }
+                self.remaining -= n;
+                self.cursor = n;
+                std::mem::swap(&mut self.strip, block);
+                Ok(())
+            },
+            |blocks| {
+                let mut rows = Filtered {
+                    blocks,
+                    last: &mut last,
+                    cursor: size,
+                    channels,
+                };
+                stream::picture(w, h, channels, &mut rows, thumb, target, cancel)
+            },
+        )?;
+        // The two strip buffers have been released. Only the trailer probe
+        // needs one byte of scratch space.
+        self.strip.push(0);
+        self.end()?;
+        Ok(pic)
+    }
     pub fn new(bytes: &'a [u8]) -> Option<Self> {
         let mut bytes = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
         let mut chunks = Vec::new();
@@ -112,6 +159,32 @@ impl<'a> Rows<'a> {
                 return Err("PNG truncated IDAT".into());
             }
         }
+        Ok(())
+    }
+}
+struct Filtered<'a> {
+    blocks: stream::Strips,
+    last: &'a mut [u8],
+    cursor: usize,
+    channels: usize,
+}
+impl Scanlines for Filtered<'_> {
+    fn row(&mut self) -> Res<&[u8]> {
+        if self.cursor == self.blocks.current().len() {
+            self.blocks.next()?;
+            self.cursor = 0;
+        }
+        let start = self.cursor;
+        self.cursor += self.last.len() + 1;
+        let row = &self.blocks.current()[start..self.cursor];
+        if self.channels == 3 {
+            restore::<3>(row[0], &row[1..], self.last)?
+        } else {
+            restore::<4>(row[0], &row[1..], self.last)?
+        }
+        Ok(self.last)
+    }
+    fn end(&mut self) -> Res<()> {
         Ok(())
     }
 }
@@ -241,6 +314,29 @@ fn restore<const C: usize>(filter: u8, delta: &[u8], row: &mut [u8]) -> Res<()> 
 mod tests {
     use super::*;
     use crate::stream::Scanlines;
+    #[test]
+    fn pipelined_strips_and_cancellation() {
+        let (w, h) = (1027, 1029);
+        let pixels: Vec<u8> = (0..4 * w * h).map(|i| (i ^ i >> 8) as u8).collect();
+        let mut data = vec![];
+        {
+            let mut enc = png::Encoder::new(&mut data, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_filter(png::Filter::Paeth);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
+        let rows = Rows::new(&data).unwrap();
+        let pic = rows.picture(false, (0, 0), &|| false).unwrap();
+        assert_eq!(pic.buf.into_raw(), pixels);
+        let rows = Rows::new(&data).unwrap();
+        assert!(rows.picture(false, (0, 0), &|| true).is_err());
+        let mut rows = Rows::new(&data).unwrap();
+        rows.input = Vec::new().into_iter();
+        assert!(rows.picture(false, (0, 0), &|| false).is_err());
+    }
     #[test]
     fn rgb_rgba_all_filters() {
         for c in [png::ColorType::Rgb, png::ColorType::Rgba] {

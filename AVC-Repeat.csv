@@ -1,0 +1,13 @@
+file,codec,run,engine,frames,wall_ms,fps,cpu_ms,peak_working_set_MiB,wv_steady_fps
+extended-uhd.mp4,h264,1,ffmpeg,1200,5308.16,226.07,890.62,367.67,
+extended-uhd.mp4,h264,1,wv,1200,5128.81,233.97,1234.38,79.09,252.56
+extended-uhd.mp4,h264,2,wv,1200,5272.78,227.58,1625.0,78.99,246.13
+extended-uhd.mp4,h264,2,ffmpeg,1200,5432.41,220.9,1031.25,367.2,
+extended-uhd.mp4,h264,3,ffmpeg,1200,5336.62,224.86,937.5,367.28,
+extended-uhd.mp4,h264,3,wv,1200,5044.94,237.86,1656.25,78.99,256.65
+extended-fullhd.mp4,h264,1,ffmpeg,1440,2218.16,649.19,671.88,245.54,
+extended-fullhd.mp4,h264,1,wv,1440,2016.78,714.01,265.62,69.62,835.84
+extended-fullhd.mp4,h264,2,wv,1440,2032.11,708.62,281.25,69.5,839.48
+extended-fullhd.mp4,h264,2,ffmpeg,1440,2270.91,634.11,593.75,245.59,
+extended-fullhd.mp4,h264,3,ffmpeg,1440,2264.05,636.03,625.0,245.61,
+extended-fullhd.mp4,h264,3,wv,1440,1986.09,725.04,281.25,69.5,842.34

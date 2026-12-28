@@ -46,7 +46,13 @@ fn obu<'a>(rest: &mut &'a [u8]) -> Option<(u8, u8, &'a [u8])> {
     Some(((head >> 3) & 15, temporal, payload))
 }
 impl Parser {
-    pub(super) fn open(mut data: &[u8], w: u32, h: u32, depth: usize) -> Option<(Gpu, Box<Self>)> {
+    pub(super) fn open(
+        mut data: &[u8],
+        w: u32,
+        h: u32,
+        depth: usize,
+        local: bool,
+    ) -> Option<(Gpu, Box<Self>)> {
         let seq = loop {
             let (kind, _, payload) = obu(&mut data)?;
             match kind {
@@ -121,7 +127,7 @@ impl Parser {
         if s.timing_info_present != 0 {
             a.pTimingInfo = &time;
         }
-        let g = unsafe { Gpu::new(w, h, s.hbd != 0, Some(&a), None, depth) }
+        let g = unsafe { Gpu::new(w, h, s.hbd != 0, super::gpu::Headers::Av1(&a), depth, local) }
             .map_err(|e| {
                 #[cfg(test)]
                 eprintln!("AV1 session {e:?}");
@@ -181,21 +187,12 @@ impl Parser {
             {
                 return None;
             }
-            let id = self.picture(g, &frame, bytes, tile)?;
-            if frame.show_frame != 0 {
-                g.show(id);
-                shown = true;
-            }
+            self.picture(g, &frame, bytes, tile)?;
+            shown = frame.show_frame != 0;
         }
         (shown && pending.is_none()).then_some(())
     }
-    fn picture(
-        &self,
-        g: &mut Gpu,
-        a: &Dav1dFrameHeader,
-        bytes: &[u8],
-        tiles: &[u8],
-    ) -> Option<usize> {
+    fn picture(&self, g: &mut Gpu, a: &Dav1dFrameHeader, bytes: &[u8], tiles: &[u8]) -> Option<()> {
         let t = &a.tiling;
         let count = t.cols as usize * t.rows as usize;
         if count == 0
@@ -236,6 +233,12 @@ impl Parser {
             offsets[i] = pos as u32;
             sizes[i] = size as u32;
             pos += size;
+        }
+        // Headers and tile bounds have been consumed. AV1 retains pixels
+        // and entropy state only through refreshed reference slots. Hidden
+        // pictures with refresh flags must still run, even in this packet.
+        if g.preroll && a.refresh_frame_flags == 0 {
+            return Some(());
         }
         let mut tile: StdVideoAV1TileInfo = unsafe { std::mem::zeroed() };
         tile.flags.set_uniform_tile_spacing_flag(t.uniform.into());
@@ -415,7 +418,7 @@ impl Parser {
             .tile_offsets(&offsets[..count])
             .tile_sizes(&sizes[..count]);
         // Recording consumes the nested StdVideo pointers synchronously.
-        unsafe {
+        let id = unsafe {
             g.decode(
                 bytes,
                 ptr::from_ref(&info).cast(),
@@ -424,7 +427,11 @@ impl Parser {
                 Some(reference),
             )
         }
-        .ok()
+        .ok()?;
+        if a.show_frame != 0 {
+            g.show(id);
+        }
+        Some(())
     }
 }
 #[test]

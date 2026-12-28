@@ -1,42 +1,73 @@
 use super::ffi::*;
 mod controls;
+mod pack;
+#[cfg(windows)]
+mod resize;
 mod ten;
+mod window;
+const MIN_CLIENT: (i32, i32) = (300, 112);
 pub(crate) use controls::{
-    begin_preview, event, over_controls, preview_wait, scrubbing, update_preview,
+    begin_preview, event, over_controls, preview_wait, scrubbing, set_marks, take_drop,
+    update_preview,
 };
+use window::Opening;
 thread_local! {
  static SCREEN:std::cell::RefCell<Option<ten::Screen>>=const{std::cell::RefCell::new(None)};
 }
-pub(super) fn ten_active() -> bool {
+pub(super) fn vulkan_screen_active() -> bool {
     SCREEN.with(|cell| cell.borrow().is_some())
+}
+pub(super) fn output_bits() -> u8 {
+    SCREEN.with(|cell| cell.borrow().as_ref().map_or(8, ten::Screen::bits))
 }
 // Establish the decode format before choosing the window type. SDL's normal
 // renderer would allocate an 8-bit swapchain, even for a P010 source.
-pub(super) unsafe fn request_ten(t: Ptr) -> bool {
+pub(super) unsafe fn request_vulkan_screen(t: Ptr) -> bool {
     let Some(Native::Video(v)) = t.cast::<Stream>().as_mut().and_then(|s| s.native.as_mut()) else {
         return false;
     };
-    matches!(v.web_kind(), 8 | 9 | 12)
-        && std::env::var_os("WV_DISABLE_WEB_VULKAN").is_none()
-        && v.try_vulkan()
-        && v.vkweb.as_ref().is_some_and(|s| s.ten())
-        && std::env::var_os("WV_8BIT_OUTPUT").is_none()
+    let local = std::env::var_os("WV_VK_HOST").is_none();
+    if v.avc() {
+        if !local
+            || std::env::var_os("WV_D3D11_FIRST").is_some()
+            || std::env::var_os("WV_8BIT_OUTPUT").is_some()
+        {
+            return false;
+        }
+        native::vkweb::prepare_display(|| {
+            init_video();
+        });
+        return v.vulkan_output(true);
+    }
+    if !matches!(v.web_kind(), 8 | 9 | 12) || std::env::var_os("WV_DISABLE_WEB_VULKAN").is_some() {
+        return false;
+    }
+    let allow = std::env::var_os("WV_8BIT_OUTPUT").is_none();
+    if allow && local {
+        native::vkweb::prepare_display(|| {
+            init_video();
+        });
+        if v.vulkan_output(true) {
+            return true;
+        }
+    }
+    v.try_vulkan() && allow && v.vkweb.as_ref().is_some_and(|s| s.ten())
 }
 unsafe fn restore_sdl() -> bool {
     SCREEN.with(|s| s.borrow_mut().take());
     let title = std::ffi::CStr::from_ptr(SDL_GetWindowTitle(WINDOW)).to_owned();
-    let (mut w, mut h) = (0, 0);
-    SDL_GetWindowSize(WINDOW, &mut w, &mut h);
     let full = SDL_GetWindowFlags(WINDOW) & SDL_WINDOW_FULLSCREEN != 0;
+    let mut rect = window::current();
+    if full {
+        rect = WINDOWED.unwrap_or(rect);
+    }
     SDL_DestroyWindow(WINDOW);
     WINDOW = null_mut();
-    if init_player(title.as_ptr(), 1) == 0 {
+    if init_window(title.as_ptr(), Opening::Existing(rect), false) == 0 {
         return false;
     }
     if full {
         fullscreen()
-    } else if w > 0 && h > 0 {
-        SDL_SetWindowSize(WINDOW, w, h)
     }
     true
 }
@@ -90,6 +121,7 @@ pub(super) unsafe fn select_acceleration(t: Ptr) {
     let Some(Native::Video(v)) = t.cast::<Stream>().as_mut().and_then(|s| s.native.as_mut()) else {
         return;
     };
+    SDL_SetYUVConversionMode(yuv_mode(v.color()));
     if SOFTWARE_OUTPUT {
         // Presentation can fall back to SDL even if Vulkan Video succeeded.
         // HEVC also supports NVDEC download without an SDL D3D11 texture.
@@ -395,19 +427,39 @@ unsafe extern "C" fn wv_motion_next(
 }
 // Accessed only by the single playback thread. Motion sessions use separate input cursors.
 static mut WINDOW: *mut SDL_Window = null_mut();
+static mut WINDOWED: Option<SDL_Rect> = None;
 static mut TEXTURE: *mut SDL_Texture = null_mut();
 static mut DEVICE: u32 = 0;
 static mut RATE: f64 = 1.;
-static mut SIZE: (i32, i32, u32) = (0, 0, 0);
+// SDL2 has one full-range conversion and two limited-range matrices.
+// P010 on a ten-bit swapchain uses the exact matrix in ten.comp instead.
+fn yuv_mode((full, matrix): (bool, u32)) -> SDL_YUV_CONVERSION_MODE {
+    match (full, matrix) {
+        (true, _) => SDL_YUV_CONVERSION_JPEG,
+        (_, 5 | 6) => SDL_YUV_CONVERSION_BT601,
+        _ => SDL_YUV_CONVERSION_BT709,
+    }
+}
+#[test]
+fn source_color_selects_sdl_mode() {
+    assert_eq!(yuv_mode((true, 6)), SDL_YUV_CONVERSION_JPEG);
+    assert_eq!(yuv_mode((true, 1)), SDL_YUV_CONVERSION_JPEG);
+    assert_eq!(yuv_mode((false, 1)), SDL_YUV_CONVERSION_BT709);
+    assert_eq!(yuv_mode((false, 5)), SDL_YUV_CONVERSION_BT601);
+    assert_eq!(yuv_mode((false, 6)), SDL_YUV_CONVERSION_BT601);
+}
+type TextureKey = (i32, i32, u32, SDL_YUV_CONVERSION_MODE);
+static mut SIZE: TextureKey = (0, 0, 0, 0);
 unsafe fn texture(w: i32, h: i32, format: u32) -> bool {
-    if !TEXTURE.is_null() && SIZE == (w, h, format) {
+    let key = (w, h, format, SDL_GetYUVConversionMode());
+    if !TEXTURE.is_null() && SIZE == key {
         return true;
     }
     if !TEXTURE.is_null() {
         SDL_DestroyTexture(TEXTURE)
     }
     TEXTURE = SDL_CreateTexture(RENDERER, format, SDL_TEXTUREACCESS_STREAMING as _, w, h);
-    SIZE = (w, h, format);
+    SIZE = key;
     !TEXTURE.is_null()
 }
 static mut ASPECT: f64 = 1.;
@@ -456,57 +508,91 @@ pub(super) unsafe fn subtitle(name: *const c_char) {
     let mut bytes = std::ffi::CStr::from_ptr(name).to_bytes_with_nul().to_vec();
     SUB = ass_read_memory(LIB, bytes.as_mut_ptr().cast(), bytes.len() - 1, null_mut());
 }
-pub(super) unsafe fn init_player(name: *const c_char, video: i32) -> i32 {
-    if !RENDERER.is_null() || ten_active() {
-        return 1;
+pub(super) unsafe fn init_player(name: *const c_char, video: Ptr, ten: bool) -> i32 {
+    let opening = match video
+        .cast::<Stream>()
+        .as_ref()
+        .and_then(|s| s.native.as_ref())
+    {
+        Some(Native::Video(v)) => Opening::Video {
+            height: v.h,
+            aspect: v.aspect,
+        },
+        _ => Opening::Music,
+    };
+    let stream = video
+        .cast::<Stream>()
+        .as_mut()
+        .and_then(|s| s.native.as_mut());
+    if let Some(Native::Video(v)) = stream {
+        if let Some(ctx) = v.vkweb.as_ref().and_then(|s| s.context()) {
+            if init_surface(name, opening, true, Some(ctx)) != 0 {
+                return 1;
+            }
+            // No compatible presentation format or queue. Reopen on the
+            // cached host path before reading the first packet.
+            v.vkweb = None;
+            // AVC's legacy renderer selects acceleration after the SDL window opens.
+            let legacy = !v.avc() && v.try_vulkan() && v.vkweb.as_ref().is_some_and(|s| s.ten());
+            return init_window(name, opening, legacy);
+        }
+    }
+    init_window(name, opening, ten)
+}
+unsafe fn init_window(name: *const c_char, opening: Opening, ten: bool) -> i32 {
+    init_surface(name, opening, ten, None)
+}
+unsafe fn init_video() -> bool {
+    if SDL_WasInit(SDL_INIT_VIDEO) != 0 {
+        return true;
     }
     SDL_SetMainReady();
     #[cfg(windows)]
     {
+        SDL_SetHint(
+            c"SDL_WINDOWS_DPI_AWARENESS".as_ptr(),
+            c"permonitorv2".as_ptr(),
+        );
         SDL_SetHint(c"SDL_RENDER_DRIVER".as_ptr(), c"direct3d11".as_ptr());
         SDL_SetHint(c"SDL_RENDER_DIRECT3D_THREADSAFE".as_ptr(), c"1".as_ptr());
     }
     SDL_SetHint(c"SDL_RENDER_SCALE_QUALITY".as_ptr(), c"linear".as_ptr());
-    if SDL_Init(SDL_INIT_VIDEO) < 0 {
+    SDL_Init(SDL_INIT_VIDEO) == 0
+}
+unsafe fn init_surface(
+    name: *const c_char,
+    opening: Opening,
+    ten: bool,
+    ctx: Option<std::rc::Rc<native::vkweb::Context>>,
+) -> i32 {
+    let shared = ctx.is_some();
+    if !RENDERER.is_null() || vulkan_screen_active() {
+        return 1;
+    }
+    if !init_video() {
         return 0;
     }
-    let center = SDL_WINDOWPOS_CENTERED_MASK as i32;
-    WINDOW = SDL_CreateWindow(
-        name,
-        center,
-        center,
-        if video != 0 { 960 } else { 560 },
-        if video != 0 { 540 } else { 204 },
-        (if video == 2 {
-            SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN
-        } else {
-            0
-        }) | SDL_WINDOW_RESIZABLE
-            | SDL_WINDOW_ALLOW_HIGHDPI
-            | if cfg!(test) && std::env::var_os("WV_HIDDEN").is_some() {
-                SDL_WINDOW_HIDDEN
-            } else {
-                0
-            },
-    );
-    if video == 2 {
+    WINDOW = opening.create(name, ten);
+    if ten {
         if !WINDOW.is_null() {
-            match ten::Screen::new(WINDOW) {
+            let eight = ctx.as_ref().is_some_and(|ctx| !ctx.ten)
+                && std::env::var_os("WV_RGB10_OUTPUT").is_none();
+            match ten::Screen::new(WINDOW, ctx, eight) {
                 Ok(screen) => {
                     SCREEN.with(|s| s.replace(Some(screen)));
-                    if !(cfg!(test) && std::env::var_os("WV_HIDDEN").is_some()) {
-                        SDL_ShowWindow(WINDOW);
-                    }
                 }
                 Err(e) => {
-                    eprintln!("RGB10A2 unavailable ({e:?}), using SDL");
+                    eprintln!("Vulkan presentation unavailable ({e:?}), using SDL");
                     SDL_DestroyWindow(WINDOW);
                     WINDOW = null_mut();
                 }
             }
         }
-        if !ten_active() {
-            return init_player(name, 1);
+        if !vulkan_screen_active() {
+            if shared {
+                return 0;
+            }
+            return init_window(name, opening, false);
         }
     } else {
         if WINDOW.is_null() {
@@ -517,7 +603,9 @@ pub(super) unsafe fn init_player(name: *const c_char, video: i32) -> i32 {
             RENDERER = SDL_CreateRenderer(WINDOW, -1, SDL_RENDERER_SOFTWARE)
         }
     }
-    SDL_SetWindowMinimumSize(WINDOW, 300, 112);
+    SDL_SetWindowMinimumSize(WINDOW, MIN_CLIENT.0, MIN_CLIENT.1);
+    #[cfg(windows)]
+    resize::attach(WINDOW);
     // SDL copies the pixels when setting the window icon or creating a texture.
     let mut pixels = include_bytes!("mark.rgba").to_vec();
     let icon = SDL_CreateRGBSurfaceWithFormatFrom(
@@ -530,16 +618,19 @@ pub(super) unsafe fn init_player(name: *const c_char, video: i32) -> i32 {
     );
     if !icon.is_null() {
         SDL_SetWindowIcon(WINDOW, icon);
-        if video == 0 && !RENDERER.is_null() {
+        if matches!(opening, Opening::Music) && !RENDERER.is_null() {
             MUSIC_MARK = SDL_CreateTextureFromSurface(RENDERER, icon);
         }
         SDL_FreeSurface(icon);
+    }
+    if !(cfg!(test) && std::env::var_os("WV_HIDDEN").is_some()) {
+        SDL_ShowWindow(WINDOW);
     }
     let mut info: SDL_RendererInfo = zeroed();
     SOFTWARE_OUTPUT = !RENDERER.is_null()
         && SDL_GetRendererInfo(RENDERER, &mut info) == 0
         && info.flags & SDL_RENDERER_SOFTWARE != 0;
-    (!RENDERER.is_null() || ten_active()) as i32
+    (!RENDERER.is_null() || vulkan_screen_active()) as i32
 }
 pub(super) unsafe fn speaker_count() -> u8 {
     #[cfg(windows)]
@@ -612,6 +703,9 @@ pub(super) unsafe fn sound_format(rate: i32, channels: u8, format: super::music:
     spec.samples = 1024;
     RATE = rate as f64 * (if format == Format::Int16 { 2. } else { 4. }) * channels as f64;
     DEVICE = SDL_OpenAudioDevice(null(), 0, &spec, null_mut(), 0);
+    if DEVICE != 0 {
+        crate::audio_fx::configure(rate, channels, format);
+    }
     (DEVICE != 0) as i32
 }
 pub(super) unsafe fn pause_audio(p: i32) {
@@ -620,6 +714,7 @@ pub(super) unsafe fn pause_audio(p: i32) {
     }
 }
 pub(super) unsafe fn clear_audio() {
+    crate::audio_fx::reset();
     if DEVICE != 0 {
         SDL_ClearQueuedAudio(DEVICE)
     }
@@ -632,13 +727,22 @@ pub(super) unsafe fn buffered() -> f64 {
     }
 }
 pub(super) unsafe fn pcm(p: *const u8, n: i32) -> i32 {
-    (SDL_QueueAudio(DEVICE, p.cast(), n as u32) == 0) as i32
+    if n == 0 {
+        return 1;
+    }
+    if p.is_null() || n < 0 {
+        return 0;
+    }
+    let bytes = std::slice::from_raw_parts(p, n as usize);
+    crate::audio_fx::process(bytes, |b| {
+        SDL_QueueAudio(DEVICE, b.as_ptr().cast(), b.len() as u32) == 0
+    }) as i32
 }
 pub(super) unsafe fn enqueue(t: Ptr, volume: i32) -> i32 {
     let s = &mut *t.cast::<Stream>();
     if let Some(Native::Audio(a)) = &mut s.native {
         let block = a.samples(volume);
-        return (SDL_QueueAudio(DEVICE, block.as_ptr().cast(), block.len() as u32) == 0) as i32;
+        return pcm(block.as_ptr().cast(), block.len() as i32);
     }
     0
 }
@@ -740,6 +844,32 @@ unsafe fn scaled_nv(w: i32, h: i32, data: &[u8], ten: bool) -> Option<bool> {
         }
     })
 }
+// Both decoders provide tightly packed 4:2:0 planes. Only the SDL fallback
+// needs P010 truncated to 8 bits. Native 10-bit presentation bypasses this.
+unsafe fn upload_nv(w: i32, h: i32, data: &[u8], ten: bool) -> bool {
+    let pixels = w as usize * h as usize;
+    let expected = if ten { pixels * 3 } else { pixels * 3 / 2 };
+    if data.len() != expected {
+        return false;
+    }
+    if SOFTWARE_OUTPUT && scaled_nv(w, h, data, ten) == Some(true) {
+        return true;
+    }
+    let send = |packed: &[u8]| {
+        let (y, uv) = packed.split_at(pixels);
+        if texture(w, h, SDL_PIXELFORMAT_NV12)
+            && SDL_UpdateNVTexture(TEXTURE, null(), y.as_ptr(), w, uv.as_ptr(), w) == 0
+        {
+            return true;
+        }
+        pack::planar(uv, |u, v| put_yuv(w, h, y, u, v))
+    };
+    if ten {
+        pack::p010(data, send)
+    } else {
+        send(data)
+    }
+}
 unsafe fn scaled_upload(w: i32, h: i32, y: &[u8], u: &[u8], v: &[u8]) -> Option<bool> {
     let (dw, dh) = reduced_view(w, h)?;
     SCALED.with(|q| {
@@ -815,67 +945,44 @@ unsafe fn upload_pixels(w: i32, h: i32, pixels: Pixels<'_>) -> i32 {
         0
     }
 }
+fn vulkan_kind(v: &native::Video) -> i32 {
+    match v.web_kind() {
+        8 => 13,
+        9 => 14,
+        12 => 15,
+        _ => 7,
+    }
+}
 pub(super) unsafe fn upload(t: Ptr) -> i32 {
     let s = &mut *t.cast::<Stream>();
     if let Some(Native::Video(v)) = &mut s.native {
         ASPECT = v.aspect;
         DISPLAY_PLANE = null_mut();
-        if ten_active() {
-            if let Some(stream) = v.vkweb.as_ref().filter(|s| s.ten()) {
-                if let Some(frame) = stream.frame() {
-                    let ok = SCREEN.with(|s| {
-                        s.borrow_mut()
-                            .as_mut()
-                            .unwrap()
-                            .upload(frame, v.w, v.h, stream.color())
-                            .is_ok()
-                    });
-                    if ok {
-                        return match v.web_kind() {
-                            8 => 13,
-                            9 => 14,
-                            _ => 15,
-                        };
-                    }
+        if vulkan_screen_active() {
+            if let Some(stream) = v.vkweb.as_ref() {
+                if SCREEN.with(|s| {
+                    s.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .accept(stream, v.w, v.h, false)
+                        .is_ok()
+                }) {
+                    return vulkan_kind(v);
                 }
             }
             if !restore_sdl() {
                 return 0;
             }
         }
+        let mode = yuv_mode(v.color());
+        if SDL_GetYUVConversionMode() != mode {
+            SDL_SetYUVConversionMode(mode);
+        }
         if let Some(data) = v.vkweb.as_ref().and_then(|s| s.frame()) {
             let (w, h) = (v.w, v.h);
-            let kind = match v.web_kind() {
-                8 => 13,
-                9 => 14,
-                _ => 15,
-            };
+            let kind = vulkan_kind(v);
             let ten = v.vkweb.as_ref().unwrap().ten();
-            if SOFTWARE_OUTPUT && scaled_nv(w, h, data, ten) == Some(true) {
-                return kind;
-            }
-            let packed;
-            let data = if ten {
-                packed = data.chunks_exact(2).map(|p| p[1]).collect::<Vec<_>>();
-                &packed[..]
-            } else {
-                data
-            };
-            let (y, uv) = data.split_at((w * h) as usize);
-            if texture(w, h, SDL_PIXELFORMAT_NV12)
-                && SDL_UpdateNVTexture(TEXTURE, null(), y.as_ptr(), w, uv.as_ptr(), w) == 0
-            {
-                return kind;
-            }
-            let (mut u, mut v) = (
-                Vec::with_capacity(uv.len() / 2),
-                Vec::with_capacity(uv.len() / 2),
-            );
-            for pair in uv.chunks_exact(2) {
-                u.push(pair[0]);
-                v.push(pair[1]);
-            }
-            return if put_yuv(w, h, y, &u, &v) { kind } else { 0 };
+            return if upload_nv(w, h, data, ten) { kind } else { 0 };
         }
         #[cfg(windows)]
         if let Some(data) = v.nv_frame() {
@@ -886,31 +993,11 @@ pub(super) unsafe fn upload(t: Ptr) -> i32 {
                 DISPLAY_PLANE = tex;
                 return 11;
             }
-            let (w, h) = (v.w, v.h);
-            if SOFTWARE_OUTPUT && scaled_nv(w, h, data, false) == Some(true) {
-                return 10;
-            }
-            if texture(w, h, SDL_PIXELFORMAT_NV12)
-                && SDL_UpdateNVTexture(
-                    TEXTURE,
-                    null(),
-                    data.as_ptr(),
-                    w,
-                    data.as_ptr().add((w * h) as usize),
-                    w,
-                ) == 0
-            {
-                return 10;
-            }
-            // Renderers without NV12 textures can still display decoded frames.
-            let (y, uv) = data.split_at((w * h) as usize);
-            let mut u = Vec::with_capacity(uv.len() / 2);
-            let mut v = Vec::with_capacity(uv.len() / 2);
-            for pair in uv.chunks_exact(2) {
-                u.push(pair[0]);
-                v.push(pair[1]);
-            }
-            return if put_yuv(w, h, y, &u, &v) { 10 } else { 0 };
+            return if upload_nv(v.w, v.h, data, false) {
+                10
+            } else {
+                0
+            };
         }
         if let Some(vk) = &mut v.vk {
             let (w, h) = (v.w, v.h);
@@ -968,7 +1055,7 @@ pub(super) unsafe fn upload(t: Ptr) -> i32 {
     0
 }
 unsafe fn rect(x: i32, y: i32, w: i32, h: i32, r: u8, g: u8, b: u8) {
-    if ten_active() {
+    if vulkan_screen_active() {
         SCREEN.with(|s| s.borrow_mut().as_mut().unwrap().rect(x, y, w, h, r, g, b));
         return;
     }
@@ -991,7 +1078,7 @@ unsafe fn captions(pos: f64, w: i32, h: i32) {
         (pos * 1000.) as i64 - i64::from(SUB_DELAY),
         &mut changed,
     );
-    if ten_active() {
+    if vulkan_screen_active() {
         SCREEN.with(|s| {
             let mut borrow = s.borrow_mut();
             let screen = borrow.as_mut().unwrap();
@@ -1069,7 +1156,7 @@ unsafe fn captions(pos: f64, w: i32, h: i32) {
 pub(super) struct Stage {
     plane: *mut SDL_Texture,
     texture: *mut SDL_Texture,
-    shape: (i32, i32, u32),
+    shape: TextureKey,
     kind: Option<i32>,
 }
 impl Stage {
@@ -1077,7 +1164,7 @@ impl Stage {
         Self {
             plane: null_mut(),
             texture: null_mut(),
-            shape: (0, 0, 0),
+            shape: (0, 0, 0, 0),
             kind: None,
         }
     }
@@ -1107,22 +1194,16 @@ impl Stage {
         else {
             return;
         };
-        if ten_active() {
-            if let Some(stream) = v.vkweb.as_ref().filter(|s| s.ten()) {
-                if let Some(data) = stream.frame() {
-                    if SCREEN.with(|s| {
-                        s.borrow_mut()
-                            .as_mut()
-                            .unwrap()
-                            .stage(data, stream.color())
-                            .is_ok()
-                    }) {
-                        self.kind = Some(match v.web_kind() {
-                            8 => 13,
-                            9 => 14,
-                            _ => 15,
-                        });
-                    }
+        if vulkan_screen_active() {
+            if let Some(stream) = v.vkweb.as_ref() {
+                if SCREEN.with(|s| {
+                    s.borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .accept(stream, v.w, v.h, true)
+                        .is_ok()
+                }) {
+                    self.kind = Some(vulkan_kind(v));
                 }
             }
             return;
@@ -1149,7 +1230,7 @@ impl Stage {
     }
     pub(super) unsafe fn activate(&mut self) -> Option<i32> {
         let kind = self.kind.take()?;
-        if ten_active() {
+        if vulkan_screen_active() {
             SCREEN
                 .with(|s| s.borrow_mut().as_mut().unwrap().activate())
                 .ok()?;
@@ -1179,7 +1260,7 @@ pub(super) unsafe fn draw(
     controls: i32,
     volume: i32,
 ) -> bool {
-    if ten_active() {
+    if vulkan_screen_active() {
         let draw = || -> Result<(), ash::vk::Result> {
             let Some((w, h)) = SCREEN.with(|s| s.borrow_mut().as_mut().unwrap().begin())? else {
                 return Ok(());
@@ -1281,7 +1362,12 @@ unsafe fn render(
             }
         }
     } else {
-        rect(0, 0, w, h, 17, 20, 25);
+        let [r, g, b] = if _video.is_null() {
+            crate::theme::current().panel
+        } else {
+            [17, 20, 25]
+        };
+        rect(0, 0, w, h, r, g, b);
     }
     if !picture && !MUSIC_MARK.is_null() && h > 60 {
         let size = (h - 80).max(1).min(w).min(96);
@@ -1305,6 +1391,12 @@ pub(super) unsafe fn title(s: *const c_char) {
 pub(super) unsafe fn alert(s: *const c_char) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, c"Wanned View".as_ptr(), s, WINDOW);
 }
+pub(super) unsafe fn is_full() -> bool {
+    !WINDOW.is_null() && SDL_GetWindowFlags(WINDOW) & SDL_WINDOW_FULLSCREEN != 0
+}
+pub(super) unsafe fn pin_window(value: bool) {
+    SDL_SetWindowAlwaysOnTop(WINDOW, if value { SDL_TRUE } else { SDL_FALSE });
+}
 pub(super) unsafe fn fullscreen() {
     // SDL2 remembers a client-relative point across the window move. Keep
     // the desktop point instead, including negative monitor coordinates.
@@ -1313,9 +1405,13 @@ pub(super) unsafe fn fullscreen() {
     if focused {
         SDL_GetGlobalMouseState(&mut x, &mut y);
     }
+    let full = SDL_GetWindowFlags(WINDOW) & SDL_WINDOW_FULLSCREEN != 0;
+    if !full {
+        WINDOWED = Some(window::current());
+    }
     SDL_SetWindowFullscreen(
         WINDOW,
-        if SDL_GetWindowFlags(WINDOW) & SDL_WINDOW_FULLSCREEN != 0 {
+        if full {
             0
         } else {
             SDL_WINDOW_FULLSCREEN_DESKTOP
@@ -1332,6 +1428,7 @@ pub(super) unsafe fn fullscreen() {
 }
 pub(super) unsafe fn finish() {
     controls::release();
+    pack::release();
     SCREEN.with(|s| s.borrow_mut().take());
     #[cfg(windows)]
     {
@@ -1362,6 +1459,19 @@ pub(super) unsafe fn finish() {
     if !WINDOW.is_null() {
         SDL_DestroyWindow(WINDOW)
     }
+    // Queue entries may use different devices, window types and subtitles.
+    // No handle from a finished session can be reused after SDL_Quit.
+    DEVICE = 0;
+    TEXTURE = null_mut();
+    RENDERER = null_mut();
+    WINDOW = null_mut();
+    WINDOWED = None;
+    ASS = null_mut();
+    LIB = null_mut();
+    SUB_DELAY = 0;
+    ASPECT = 1.;
+    SIZE = (0, 0, 0, 0);
+    SOFTWARE_OUTPUT = false;
     SDL_Quit()
 }
 #[cfg(test)]
@@ -1442,7 +1552,7 @@ fn hardware_avc_roundtrip() {
     let (video, _audio) = (Track(video), Track(audio));
     let mut reference = Native::Video(native::open(&path).unwrap().0);
     unsafe {
-        assert_eq!(init_player(c"AVC roundtrip".as_ptr(), 1), 1);
+        assert_eq!(init_player(c"AVC roundtrip".as_ptr(), video.0, false), 1);
         accelerate(video.0);
         for (start, end) in [(0, 360), (180, 187), (0, 5)] {
             if end != 360 {

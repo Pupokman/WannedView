@@ -28,7 +28,7 @@ pub(crate) struct CeltMode {
 }
 
 /// Return the static CELT mode for 48 kHz, 20 ms frames, 2.5 ms overlap.
-pub(crate) fn mode48000_960_120() -> &'static CeltMode {
+pub(crate) const fn mode48000_960_120() -> &'static CeltMode {
     &MODE_48000_960_120
 }
 
