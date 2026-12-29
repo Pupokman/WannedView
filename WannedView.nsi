@@ -3,16 +3,16 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 Name "Wanned View"
-OutFile "WannedView-9.0.0-Setup-x64.exe"
+OutFile "WannedView-9.0.1-Setup-x64.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Wanned View"
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
-VIProductVersion "9.0.0.0"
+VIProductVersion "9.0.1.0"
 VIAddVersionKey "ProductName" "Wanned View"
 VIAddVersionKey "CompanyName" "Wanned"
 VIAddVersionKey "FileDescription" "Wanned View Setup"
-VIAddVersionKey "FileVersion" "9.0.0.0"
+VIAddVersionKey "FileVersion" "9.0.1.0"
 VIAddVersionKey "LegalCopyright" "Wanned • GPL v3"
 !define EXE "WannedView7.exe"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WVStandalone7"
@@ -63,7 +63,7 @@ Section "Wanned View" main
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Wanned View.lnk" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "Wanned View"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "9.0.0.0"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "9.0.1.0"
   WriteRegStr HKCU "${UNKEY}" "Publisher" "Wanned"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"

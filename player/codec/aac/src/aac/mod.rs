@@ -390,7 +390,9 @@ impl AacDecoder {
                 _ => unreachable!(),
             };
         }
-        if self.m4ainfo.channels==6 {validate!(cur_ch==6);}
+        // A truncated block can reach ID_END before all channels were decoded.
+        // Never expose the previous content of the reserved output channels.
+        validate!(cur_ch == self.m4ainfo.channels);
         let rate_idx = GASubbandInfo::find_idx(self.m4ainfo.srate);
         for pair in 0..cur_pair {
             self.pairs[pair].synth_audio(&mut self.dsp, &mut self.buf, rate_idx);
@@ -501,6 +503,8 @@ impl Decoder for AacDecoder {
 
     fn decode(&mut self, packet: &Packet) -> Result<AudioBufferRef<'_>> {
         if let Err(e) = self.decode_inner(packet) {
+            // A malformed element may already have changed the layout or filter state.
+            self.pairs.clear();
             self.buf.clear();
             Err(e)
         }

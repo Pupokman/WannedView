@@ -205,6 +205,7 @@ enum Sound {
 type AudioSpec = (Index, u8, Sound);
 #[derive(Default)]
 struct Choices {
+    declared_audio: bool,
     deferred: Vec<(String, Index)>,
     more: Vec<AudioSpec>,
     labels: Vec<String>,
@@ -229,6 +230,7 @@ impl Choices {
 }
 #[derive(Default)]
 pub(crate) struct Selection {
+    pub(crate) audio_unavailable: bool,
     text: Option<PendingText>,
     pub(crate) total: Option<f64>,
     pending: Option<PendingIndex>,
@@ -562,6 +564,7 @@ pub(crate) fn open_mode(
         None
     };
     let mut selection = Selection {
+        audio_unavailable: choices.declared_audio && sound.is_none(),
         text,
         pending,
         total,

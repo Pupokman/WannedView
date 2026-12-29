@@ -1,15 +1,15 @@
-Wanned View 9.0.0 • Windows x64
+Wanned View 9.0.1 • Windows x64
 
 Start in the source root with Python 3.12+, Rust 1.100.1 (including the
 x86_64-pc-windows-gnu standard library), MinGW-w64 GCC with windres and NSIS 3.
 Use a short writable path. The Python helper verifies and extracts Cargo
 archives and the SDL2 import library into target. Cargo builds with --frozen.
-The offline archive WannedView-9.0.0-Source.zip includes the dependency
+The offline archive WannedView-9.0.1-Source.zip includes the dependency
 archives and runtime helpers. Git clones and GitHub-generated source
 snapshots omit these binaries. Before building a clone, run once
     python3 Build/restore.py
 or supply the downloaded release archive locally
-    python3 Build/restore.py /path/to/WannedView-9.0.0-Source.zip
+    python3 Build/restore.py /path/to/WannedView-9.0.1-Source.zip
 On Windows use python in place of python3. This restores only files
 listed in third-party/SHA256SUMS and Build/runtime.sha256. No network
 is needed when using the complete offline source archive.

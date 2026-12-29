@@ -1,13 +1,17 @@
-<p align="center"><img src="src/logo.png" width="128" height="128" alt="Wanned View 9.0"></p>
-<h1 align="center">Wanned View 9.0.0</h1>
+<p align="center"><img src="src/logo.png" width="128" height="128" alt="Wanned View 9.0.1"></p>
+<h1 align="center">Wanned View 9.0.1</h1>
 <p align="center">Просмотрщик изображений и медиаплеер для Windows x64<br>Image viewer and media player for Windows x64</p>
 
-<p align="center"><a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.0/WannedView-9.0.0-Setup-x64.exe"><strong>Установщик · Setup</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.0/WannedView-9.0.0-Portable-x64.zip"><strong>Без установки · Portable</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.0/WannedView-9.0.0-Source.zip">Полные исходники · Offline source</a></p>
-<p align="center"><a href="RELEASE-9.md">Что нового в 9.0 · Release notes</a> &nbsp; · &nbsp; <a href="TESTS-9-RU.md">Проверки · Benchmarks</a> &nbsp; · &nbsp; <a href="#english">English</a></p>
+<p align="center"><a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.1/WannedView-9.0.1-Setup-x64.exe"><strong>Установщик · Setup</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.1/WannedView-9.0.1-Portable-x64.zip"><strong>Без установки · Portable</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pupokman/WannedView/releases/download/v9.0.1/WannedView-9.0.1-Source.zip">Полные исходники · Offline source</a></p>
+<p align="center"><a href="RELEASE-9.0.1.md">Что нового в 9.0.1 · Release notes</a> &nbsp; · &nbsp; <a href="TESTS-9-RU.md">Проверки · Benchmarks</a> &nbsp; · &nbsp; <a href="#english">English</a></p>
 
 ## Русский
 
 Установщик ставит программу для текущего пользователя и сохраняет выбор приложений по умолчанию. Для запуска без установки распакуйте **весь ZIP** и откройте `WannedView7.exe`. Библиотеки и обработчики уже в комплекте. Системные пакеты кодеков устанавливать не нужно. Имя `WannedView7.exe` оставили в версии 9.0, чтобы старые ярлыки и привязки файлов продолжали работать.
+
+### Исправления в 9.0.1
+
+В некоторых MP4 появлялась «Ошибка звуковой дорожки» уже в начале видео. Теперь плеер учитывает погрешности в метках времени AAC и сохраняет синхронизацию после пауз. Если звук на одной дорожке не удаётся прочитать, плеер пробует следующую. Если ни одна не работает, видео продолжает играть без звука.
 
 ### Новое в 9.0
 
@@ -69,6 +73,10 @@
 ## English
 
 The installer works per user and preserves your default apps. For portable use, extract the **entire ZIP** and run `WannedView7.exe`. The package includes its format helpers and playback libraries. The filename stays the same in 9.0 so existing shortcuts and file associations keep working.
+
+### Fixes in 9.0.1
+
+Some MP4 files stopped with an audio track error a few seconds into playback. Wanned View now handles rounding in AAC timestamps and keeps audio in sync across gaps. If a track fails, the player tries the next one. If none work, the video keeps playing without sound.
 
 ### New in 9.0
 

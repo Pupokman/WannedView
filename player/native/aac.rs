@@ -4,6 +4,7 @@ use symphonia::core::{
         CodecParameters, Decoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC,
         CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3,
     },
+    errors::Error,
     formats::Packet,
 };
 #[derive(Clone, Copy, PartialEq)]
@@ -20,6 +21,7 @@ pub(super) struct DecoderState {
     pcm: crate::pcm16::Interleaved,
     delay: u64,
     target: u64,
+    damaged: u8,
 }
 pub(super) fn descriptor(data: &[u8], tag: u8) -> Option<&[u8]> {
     if *data.first()? != tag {
@@ -83,6 +85,7 @@ impl DecoderState {
                 },
                 pcm: Default::default(),
                 delay,
+                damaged: 0,
                 target: delay,
             },
             channels.min(2),
@@ -118,6 +121,7 @@ impl DecoderState {
                 mode: Mode::Lossless,
                 pcm: Default::default(),
                 delay: 0,
+                damaged: 0,
                 target: 0,
             },
             channels,
@@ -171,6 +175,7 @@ impl DecoderState {
                 codec,
                 pcm: Default::default(),
                 delay: 0,
+                damaged: 0,
                 target: 0,
             },
             ch as u8,
@@ -197,6 +202,7 @@ impl DecoderState {
                 codec,
                 pcm: Default::default(),
                 delay,
+                damaged: 0,
                 target: delay,
             },
             channels as u8,
@@ -224,16 +230,22 @@ impl DecoderState {
                 codec,
                 pcm: Default::default(),
                 delay,
+                damaged: 0,
                 target: delay,
             },
             channels,
         ))
+    }
+    // MPEG layers II/III can also arrive under an mp4a sample entry.
+    pub(super) fn is_aac_lc(&self) -> bool {
+        matches!(self.mode, Mode::Aac | Mode::Surround)
     }
     pub(super) fn delay(&self) -> u64 {
         self.delay
     }
     pub(super) fn seek(&mut self, idx: &Index, t: f64) -> usize {
         self.codec.reset();
+        self.damaged = 0;
         self.target = (t * idx.scale as f64).round() as u64;
         self.target = self.target.saturating_add(self.delay);
         // Restore the MP3 bit reservoir and AAC filter bank on seek.
@@ -255,9 +267,31 @@ impl DecoderState {
         out: &mut Vec<u8>,
         pts: &mut f64,
     ) -> Option<i32> {
-        while let Some(e) = index.entries.get(*next) {
+        let aac = self.is_aac_lc();
+        loop {
+            let entry = index.entries.get(*next);
+            if aac {
+                // target is the next sample to present, including encoder delay.
+                // Keep the next packet untouched while a gap plays. Seeking
+                // into a gap therefore produces just the remaining silence.
+                let until = entry.map_or(index.end, |e| e.tick);
+                if self.target < until {
+                    let count = (until - self.target).min(1024);
+                    out.clear();
+                    out.resize(count as usize * channels as usize * 2, 0);
+                    *pts = index.seconds(self.target - self.delay);
+                    self.target += count;
+                    return Some(1);
+                }
+            }
+            let Some(e) = entry else { return Some(0) };
             *next += 1;
-            let end = index.entries.get(*next).map_or(index.end, |x| x.tick);
+            let mut end = index.entries.get(*next).map_or(index.end, |x| x.tick);
+            if aac {
+                // A long stts duration is not a request for more decoded PCM.
+                // Decode exactly one access unit, retaining a shorter final edit.
+                end = end.min(e.tick.checked_add(1024)?);
+            }
             let (max_bytes, max_samples) = match self.mode {
                 Mode::Lossless => (1 << 20, 65535),
                 Mode::Mpeg => (8192, 1152),
@@ -274,14 +308,34 @@ impl DecoderState {
             let mut buf = vec![0u8; e.size as usize].into_boxed_slice();
             at(file, e.offset, &mut buf)?;
             let packet = Packet::new_from_boxed_slice(0, e.tick, end - e.tick, buf);
-            let samples = self
-                .codec
-                .decode(&packet)
-                .map_err(|_e| {
-                    #[cfg(test)]
-                    eprintln!("decode error {_e:?}");
-                })
-                .ok()?;
+            let samples = match self.codec.decode(&packet) {
+                Ok(samples) => samples,
+                Err(err) => {
+                    // The file read already succeeded. Only conceal a damaged
+                    // compressed packet with a known, validated duration. An
+                    // unsupported stream or persistent failure needs another track.
+                    let damaged = match err {
+                        Error::DecodeError(_) => true,
+                        Error::IoError(e) => e.kind() == std::io::ErrorKind::UnexpectedEof,
+                        _ => false,
+                    };
+                    if !damaged || self.damaged >= 2 {
+                        return None;
+                    }
+                    self.damaged += 1;
+                    self.codec.reset();
+                    let from = self.target.max(e.tick);
+                    if end <= from {
+                        continue;
+                    }
+                    out.clear();
+                    out.resize((end - from) as usize * channels as usize * 2, 0);
+                    *pts = index.seconds(from - self.delay);
+                    self.target = end;
+                    return Some(1);
+                }
+            };
+            self.damaged = 0;
             if self.mode == Mode::Vorbis && samples.frames() == 0 && end <= self.target {
                 continue;
             }
@@ -310,8 +364,10 @@ impl DecoderState {
                 )?,
             );
             *pts = index.seconds(from - self.delay);
+            if aac {
+                self.target = end;
+            }
             return Some(1);
         }
-        Some(0)
     }
 }

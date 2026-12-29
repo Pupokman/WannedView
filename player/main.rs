@@ -175,6 +175,8 @@ unsafe fn play_one(
 
     let mut v_end = !has_video;
     let mut a_end = !sound;
+    let mut audio_failed = tracks.audio_unavailable || (has_audio && !sound);
+    let mut auto_switched = false;
     let mut pending = None;
     let mut stage = Stage::new();
     let mut staged_count = 0u64;
@@ -487,7 +489,7 @@ unsafe fn play_one(
                     next = Move::Go(i - 1000);
                     break;
                 }
-                100..=123 if sound && command - 100 != active => {
+                100..=123 if sound && (command - 100 != active || audio_failed) => {
                     let changed = switch_audio(audio.0, &mut tracks, &mut active, command - 100);
                     eprintln!("audio_selected={} changed={changed}", active + 1);
                     total = tracks
@@ -495,11 +497,12 @@ unsafe fn play_one(
                         .unwrap_or_else(|| duration(video.0).max(duration(audio.0)));
                     // Reset just the device clock. A language change must not
                     // rebuild video references or restart the GPU decoder.
-                    if seek_to(audio.0, pos) == 0 {
-                        return Err("Не удалось переключить аудиодорожку");
-                    }
+                    pause_audio(1);
+                    clear_audio();
+                    audio_failed = seek_to(audio.0, pos) == 0;
+                    auto_switched = false;
                     audio_valid = false;
-                    a_end = false;
+                    a_end = audio_failed;
                     started = false;
                     base = pos;
                     target = pos;
@@ -687,13 +690,13 @@ unsafe fn play_one(
             }
             // A preview is silent. Only seek and refill the audio decoder
             // once, when the user releases the timeline.
-            if sound
-                && scrub.is_none()
-                && !music
+            if sound && scrub.is_none() {
+                audio_failed = !music
                     .as_mut()
-                    .map_or_else(|| seek_to(audio.0, target) != 0, |m| m.seek(target))
-            {
-                return Err("Не удалось перемотать звук");
+                    .map_or_else(|| seek_to(audio.0, target) != 0, |m| m.seek(target));
+                if audio_failed && !has_video {
+                    return Err("Не удалось перемотать звук");
+                }
             }
             pause_audio(1);
             clear_audio();
@@ -702,7 +705,7 @@ unsafe fn play_one(
             pos = target;
             base = target;
             v_end = !has_video;
-            a_end = !sound || scrub.is_some();
+            a_end = !sound || audio_failed || scrub.is_some();
             step = paused && has_video;
             dirty = true;
         }
@@ -732,13 +735,47 @@ unsafe fn play_one(
                     let mut pts = 0.;
                     match decode(audio.0, &mut pts) {
                         0 => a_end = true,
+                        -1 if has_video => {
+                            // Try later tracks once, in file order. Reopening
+                            // the same failed tracks in a loop would stall video.
+                            audio_valid = false;
+                            second = u64::MAX;
+                            let replacement = (active + 1..tracks.audio.len()).any(|to| {
+                                switch_audio(audio.0, &mut tracks, &mut active, to)
+                                    && seek_to(audio.0, pos) != 0
+                            });
+                            if replacement {
+                                eprintln!("audio_fallback={}", active + 1);
+                                auto_switched = true;
+                                audio_failed = false;
+                                target = pos;
+                                base = pos;
+                                started = false;
+                                continue;
+                            }
+                            // Drain any queued samples, then use the monotonic
+                            // video clock. A seek or explicit switch retries audio.
+                            eprintln!("audio_unavailable=decode");
+                            a_end = true;
+                            audio_failed = true;
+                            break;
+                        }
                         -1 => return Err("Ошибка звуковой дорожки"),
                         _ if pts + 0.012 < target => continue,
                         _ => {
                             let before = buffered();
                             let queued = enqueue(audio.0, volume);
                             if queued == 0 {
-                                return Err("Ошибка вывода звука");
+                                if !has_video {
+                                    return Err("Ошибка вывода звука");
+                                }
+                                eprintln!("audio_unavailable=output");
+                                clear_audio();
+                                audio_valid = false;
+                                audio_failed = true;
+                                a_end = true;
+                                second = u64::MAX;
+                                break;
                             }
                             audio_clock = pts + buffered() - before;
                             audio_valid = true;
@@ -904,9 +941,10 @@ unsafe fn play_one(
                     if sound {
                         clear_audio();
                         target = pos;
-                        a_end = !music
+                        audio_failed = !music
                             .as_mut()
                             .map_or_else(|| seek_to(audio.0, pos) != 0, |m| m.seek(pos));
+                        a_end = audio_failed;
                     }
                 }
                 break;
@@ -1003,7 +1041,19 @@ unsafe fn play_one(
                     tracks.progress()
                 ));
             }
-            if let Some(codec) = codec_name(audio.0) {
+            if audio_failed {
+                label.push_str(if english {
+                    " · Audio unavailable"
+                } else {
+                    " · Звук недоступен"
+                });
+            } else if auto_switched {
+                label.push_str(if english {
+                    " · Switched audio track"
+                } else {
+                    " · Звуковая дорожка заменена"
+                });
+            } else if let Some(codec) = codec_name(audio.0) {
                 let layout = match local_sound(audio.0).map(|a| a.1) {
                     Some(8) => "7.1",
                     Some(6) => "5.1",

@@ -170,7 +170,9 @@ fn malformed_tables_and_indices() {
         let path = temp.clip(name, codec, pix, "pcm_s16le");
         let mut bytes = std::fs::read(&path).unwrap();
         assert!(open(&path).is_some());
-        let start = bytes.windows(4).rposition(|p| p == tag).unwrap() + offset;
+        // The first MOV table belongs to video. A broken optional audio
+        // table is covered separately and must no longer reject the movie.
+        let start = bytes.windows(4).position(|p| p == tag).unwrap() + offset;
         bytes[start..start + 4].fill(255);
         std::fs::write(&path, &bytes).unwrap();
         assert!(open(&path).is_none());
@@ -301,6 +303,147 @@ fn avc_display_order_and_aac() {
 }
 
 #[test]
+fn aac_silence_between_packets_and_seek() {
+    let tmp = Scratch::new("aac-gap");
+    let file = tmp.clip("gap.mp4", "libx264", "yuv420p", "aac");
+    let (_, audio) = open(&file).unwrap();
+    let mut audio = audio.unwrap();
+    let Sound::Packet(dec) = &audio.coding else {
+        panic!()
+    };
+    let delay = dec.delay();
+    let hole = audio.index.entries[12].tick - delay;
+    let len = 2776;
+    let original = audio.index.end - delay;
+    for entry in &mut audio.index.entries[12..] {
+        entry.tick += len;
+    }
+    audio.index.end += len;
+    let mut track = Track::Audio(audio);
+    let mut pts = 0.;
+    let mut at = 0;
+    let mut silent = 0;
+    while track.read(&mut pts) == 1 {
+        assert_eq!((pts * 48000.).round() as u64, at);
+        let Track::Audio(a) = &mut track else {
+            unreachable!()
+        };
+        let block = a.samples(100);
+        let frames = block.len() as u64 / 4;
+        assert!((1..=1024).contains(&frames));
+        if (hole..hole + len).contains(&at) {
+            assert!(block.iter().all(|&b| b == 0));
+            silent += frames;
+        }
+        at += frames;
+    }
+    assert_eq!(silent, len);
+    assert_eq!(at, original + len);
+    for start in [hole + len - 1, hole, hole + 1050, hole + len, hole - 1] {
+        track.seek(start as f64 / 48000.);
+        assert_eq!(track.read(&mut pts), 1);
+        assert_eq!((pts * 48000.).round() as u64, start);
+        let Track::Audio(a) = &mut track else {
+            unreachable!()
+        };
+        let block = a.samples(100);
+        if (hole..hole + len).contains(&start) {
+            assert_eq!(block.len() as u64, 4 * (hole + len - start).min(1024));
+            assert!(block.iter().all(|&b| b == 0));
+        } else if start == hole + len {
+            assert!(block.iter().any(|&b| b != 0));
+        }
+    }
+}
+
+#[test]
+fn damaged_optional_audio_does_not_hide_video() {
+    let tmp = Scratch::new("optional-audio");
+    for (name, video, layout, audio) in [
+        ("test.mov", "qtrle", "argb", "pcm_s16le"),
+        ("test.mp4", "libx264", "yuv420p", "aac"),
+    ] {
+        let path = tmp.clip(name, video, layout, audio);
+        let original = std::fs::read(&path).unwrap();
+        assert!(open(&path).unwrap().1.is_some());
+        for (tag, offset) in [(b"stsz", 12), (b"stco", 12), (b"stsd", 16)] {
+            let mut data = original.clone();
+            let start = data.windows(4).rposition(|p| p == tag).unwrap() + offset;
+            data[start..start + 4].fill(255);
+            std::fs::write(&path, data).unwrap();
+            let (v, a, tracks) = open_mode(&path, false).unwrap();
+            assert!(a.is_none() && tracks.audio_unavailable);
+            assert_eq!(Track::Video(v).read(&mut 0.), 1);
+        }
+    }
+}
+
+#[test]
+fn broken_aac_packet_recovers_without_repeating_audio() {
+    let tmp = Scratch::new("aac-bad-packet");
+    let path = tmp.clip("bad.mp4", "libx264", "yuv420p", "aac");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let (_, audio) = open(&path).unwrap();
+    let audio = audio.unwrap();
+    let Sound::Packet(dec) = &audio.coding else {
+        panic!()
+    };
+    let hole = audio.index.entries[12].tick - dec.delay();
+    let end = audio.index.end - dec.delay();
+    // ID_END with no channel elements, both isolated and in a burst.
+    let damage = |bytes: &mut [u8], i: usize| {
+        let e = &audio.index.entries[i];
+        bytes[e.offset as usize..e.offset as usize + e.size as usize].fill(0xff);
+    };
+    damage(&mut bytes, 12);
+    std::fs::write(&path, &bytes).unwrap();
+    let mut track = Track::Audio(open(&path).unwrap().1.unwrap());
+    let mut pts = 0.;
+    let mut at = 0;
+    loop {
+        match track.read(&mut pts) {
+            0 => break,
+            1 => {}
+            other => panic!("read failed {other}"),
+        }
+        let Track::Audio(a) = &mut track else {
+            unreachable!()
+        };
+        let block = a.samples(100);
+        assert_eq!((pts * 48000.).round() as u64, at);
+        if at == hole {
+            assert_eq!(block.len(), 4096);
+            assert!(block.iter().all(|&b| b == 0));
+        } else if at == hole + 1024 || at + 1024 == hole {
+            assert!(block.iter().any(|&b| b != 0));
+        }
+        at += block.len() as u64 / 4;
+    }
+    assert_eq!(at, end);
+    track.seek((hole + 321) as f64 / 48000.);
+    assert_eq!(track.read(&mut pts), 1);
+    let Track::Audio(a) = &mut track else {
+        unreachable!()
+    };
+    assert_eq!(a.samples(100), vec![0; (1024 - 321) * 4]);
+    drop(track);
+    damage(&mut bytes, 13);
+    damage(&mut bytes, 14);
+    std::fs::write(&path, &bytes).unwrap();
+    let mut track = Track::Audio(open(&path).unwrap().1.unwrap());
+    track.seek(hole as f64 / 48000.);
+    for expected in [1, 1, -1] {
+        assert_eq!(track.read(&mut pts), expected);
+    }
+    track.seek((hole + 7 * 1024) as f64 / 48000.);
+    assert_eq!(track.read(&mut pts), 1);
+    let Track::Audio(a) = &mut track else {
+        unreachable!()
+    };
+    assert!(a.samples(100).iter().any(|&b| b != 0));
+}
+
+#[test]
 fn damaged_avc() {
     let tmp = Scratch::new("bad-avc");
     let path = tmp.clip("bad.mp4", "libx264", "yuv420p", "aac");
@@ -316,7 +459,15 @@ fn damaged_avc() {
         let i = data.windows(4).rposition(|x| x == tag).unwrap() + off;
         data[i..i + 4].fill(255);
         std::fs::write(&path, &data).unwrap();
-        assert!(open(&path).is_none());
+        if tag == b"esds" {
+            // This descriptor belongs to AAC. Corrupting it must leave
+            // the independent AVC stream usable.
+            let (v, a, tracks) = open_mode(&path, false).unwrap();
+            assert!(a.is_none() && tracks.audio_unavailable);
+            assert_eq!(Track::Video(v).read(&mut 0.), 1);
+        } else {
+            assert!(open(&path).is_none());
+        }
     }
 }
 

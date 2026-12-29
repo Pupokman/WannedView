@@ -361,6 +361,7 @@ fn flac_duration(f: &mut Reader, pos: u64, size: u32) -> Option<u32> {
 }
 #[derive(Default, Clone)]
 struct Demux {
+    declared_audio: bool,
     video: TrackInfo,
     sounds: Vec<(TrackInfo, Index, u64)>,
     subs: Vec<(TrackInfo, Vec<(u64, u64, Vec<u8>)>)>,
@@ -622,6 +623,7 @@ pub(super) fn scan(
             0x1654ae6b => e.each(f, |f, x| {
                 if x.id == 0xae {
                     let t = track(f, x)?;
+                    d.declared_audio |= t.codec.starts_with(b"A_");
                     if t.encoded || t.num == 0 {
                         return Some(());
                     }
@@ -785,7 +787,10 @@ fn finish(d: Demux) -> Option<Layout> {
         "und" | "" => "Без указания языка".to_owned(),
         _ => lang.to_string(),
     };
-    let mut choices = Choices::default();
+    let mut choices = Choices {
+        declared_audio: d.declared_audio,
+        ..Default::default()
+    };
     let mut audio = None;
     for (t, mut a, padding) in d.sounds {
         if t.encoded {
